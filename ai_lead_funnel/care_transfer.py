@@ -1,0 +1,161 @@
+"""Reserve one eligible Vobiz browser agent. The voice coordinator controls the same-call REFER."""
+import json
+import secrets
+from datetime import timedelta
+
+import frappe
+
+from . import agents, core
+
+SESSION = "AI Care Session"
+OK = {"status": "ok"}
+BLOCKED = {"status": "blocked"}
+UNAVAILABLE = {"status": "unavailable"}
+
+
+def _leg(session):
+    from vobiz_system_call.api import lifecycle
+
+    mapping, log = lifecycle.lock_call(session.call_log)
+    if (mapping.name != session.mapping or mapping.user != session.agent or log.user != session.agent
+            or log.reference_doctype != "Patient" or log.reference_name != session.patient
+            or log.direction != "Incoming" or not lifecycle.is_browser_call(log)
+            or lifecycle.context(log).get("ai_care_session") != session.name):
+        raise ValueError("Unverified care leg")
+    return mapping, log
+
+
+def release(session, outcome):
+    from vobiz_system_call.api import lifecycle
+
+    if session.state == "Reserved" or (session.state == "Transferring" and outcome == "Failed"):
+        mapping, log = _leg(session)
+        terminal = "Failed" if outcome == "Failed" else "Cancelled"
+        lifecycle.finish_locked(mapping, log, "care-" + outcome.lower(), status=terminal)
+    core.put(session, state="Connected", assistance=outcome, endpoint=None, hold_until=None)
+
+
+def _allowed(mapping, patient, settings):
+    from .care_identity import permitted
+    return (mapping.user not in ("Guest", "Administrator", settings.care_service_user)
+            and frappe.db.get_value("User", mapping.user, "enabled")
+            and permitted(patient, mapping.user)
+            and frappe.has_permission("Company", "read", doc=settings.care_company, user=mapping.user))
+
+
+def _valid(session, patient, settings):
+    from vobiz_system_call.api import lifecycle, settings as vsc
+
+    if (not patient or not agents._enabled(settings) or not agents._timing_ok(settings)
+            or frappe.utils.get_datetime(session.hold_until) <= frappe.utils.now_datetime()):
+        return False
+    cfg = vsc.get_settings()
+    mapping, log = _leg(session)
+    return (agents._browser_ready(cfg) and mapping.current_call_log == log.name
+            and mapping.availability_status == "Busy" and log.status not in lifecycle.TERMINAL
+            and _allowed(mapping, patient, settings)
+            and agents._endpoint(mapping, None, cfg, patient) == session.endpoint)
+
+
+def _reserved(session, settings):
+    return dict(status="reserved", reservation_id=session.reservation_id,
+                endpoint=session.endpoint, ring_seconds=int(settings.ring_seconds))
+
+
+def reserve(session, patient, settings, payload):
+    reason = payload["reason"]
+    if session.state == "Reserved":
+        if (payload.get("refer_enabled") is True and reason == session.reason
+                and _valid(session, patient, settings)):
+            return _reserved(session, settings)
+        release(session, "Unavailable")
+    if session.state != "Connected":
+        return BLOCKED
+    core.put(session, reason=reason, assistance="Unavailable", preview_id=None, preview_until=None)
+    if (not patient or reason == "identity" or payload.get("refer_enabled") is not True
+            or not agents._enabled(settings) or not agents._timing_ok(settings)):
+        return UNAVAILABLE
+
+    from vobiz_click_to_call.api.inbound import patient_route_mappings
+    from vobiz_click_to_call.api.call import mark_mapping_busy
+    from vobiz_system_call.api import settings as vsc
+
+    cfg = vsc.get_settings()
+    if not agents._browser_ready(cfg):
+        return UNAVAILABLE
+    users = [row["user"] for row in patient_route_mappings(patient)
+             if row.get("user") and row["user"] not in ("Guest", "Administrator", settings.care_service_user)]
+    for mapping, endpoint in agents._available(users, None, cfg, patient):
+        if not _allowed(mapping, patient, settings):
+            continue
+        # Vobiz's own current_call_log lock also protects against manual
+        # calls and sales reservations. No lead or CRM assignment is made.
+        leg = frappe._dict(name=session.name, number=session.callback_number)
+        log = agents._create_log(leg, mapping, endpoint, settings.business_did, patient=patient)
+        mark_mapping_busy(mapping.name, log.name)
+        core.put(session, state="Reserved", assistance="", agent=mapping.user, endpoint=endpoint,
+                 mapping=mapping.name, call_log=log.name, reservation_id=secrets.token_hex(24),
+                 hold_until=frappe.utils.now_datetime() + timedelta(seconds=int(settings.reservation_seconds)))
+        return _reserved(session, settings)
+    return UNAVAILABLE
+
+
+def transfer(session, patient, settings, payload):
+    kind = payload["type"]
+    if not session.reservation_id or payload.get("reservation_id") != session.reservation_id:
+        return BLOCKED
+    if kind == "care_decline" and session.state == "Reserved":
+        release(session, "Declined")
+        return OK
+    if kind == "care_transferring" and session.state == "Reserved":
+        if payload.get("confirmed") is not True:
+            return BLOCKED
+        if not _valid(session, patient, settings):
+            release(session, "Unavailable")
+            return UNAVAILABLE
+        _, log = _leg(session)
+        context = json.loads(log.request_json)
+        context.update(ai_funnel_refer_at=frappe.utils.now(), ai_funnel_ring_seconds=int(settings.ring_seconds))
+        frappe.db.set_value(agents.LOG, log.name, {
+            "call_status": "browserCallStarted", "request_json": json.dumps(context),
+        })
+        core.put(session, state="Transferring", hold_until=frappe.utils.now_datetime()
+                 + timedelta(seconds=int(settings.ring_seconds) + 15))
+        return OK
+    if session.state != "Transferring":
+        return BLOCKED
+    if kind == "care_transfer_failed" and payload.get("connected") is True:
+        release(session, "Failed")
+        return OK
+    if kind == "care_transfer_unknown":
+        core.put(session, state="Unknown", hold_until=None)
+        return OK
+    if kind == "care_transferred":
+        from vobiz_system_call.api import lifecycle
+
+        mapping, log = _leg(session)
+        if mapping.current_call_log != log.name or log.status in lifecycle.TERMINAL:
+            core.put(session, state="Unknown", hold_until=None)
+            return BLOCKED
+        status = ("browser-ended-pending-provider" if lifecycle.has_browser_terminal_event(log)
+                  else "browser-audio-connected")
+        frappe.db.set_value(agents.LOG, log.name, {
+            "status": "Connected", "call_status": status, "answer_time": log.answer_time or frappe.utils.now(),
+        })
+        core.put(session, state="Transferred", hold_until=None)
+        return OK
+    return BLOCKED
+
+
+def sweep():
+    """Local cleanup only. A missing transfer result never releases an active leg."""
+    now = frappe.utils.now_datetime()
+    for name in frappe.get_all(SESSION, filters={"hold_until": ["<=", now]},
+                               pluck="name", order_by="hold_until asc", limit_page_length=50):
+        session = frappe.get_doc(SESSION, name, for_update=True)
+        if not session.hold_until or frappe.utils.get_datetime(session.hold_until) > now:
+            continue
+        if session.state == "Reserved":
+            release(session, "Unavailable")
+        elif session.state == "Transferring":
+            core.put(session, state="Unknown", hold_until=None)

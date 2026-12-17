@@ -1,0 +1,129 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Agent Reservation",
+ "engine": "InnoDB",
+ "creation": "2026-12-16 10:00:00.000000",
+ "modified": "2026-12-17 19:24:10.200000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "funnel",
+  "lead",
+  "lead_pipeline",
+  "attempt",
+  "agent",
+  "ownership_status",
+  "ownership_note",
+  "mapping",
+  "call_log",
+  "expires_at",
+  "status",
+  "endpoint",
+  "active_key",
+  "release_reason"
+ ],
+ "fields": [
+  {
+   "fieldname": "funnel",
+   "label": "Funnel",
+   "fieldtype": "Link",
+   "options": "AI Lead Funnel"
+  },
+  {
+   "fieldname": "lead",
+   "label": "Lead",
+   "fieldtype": "Link",
+   "options": "CRM Lead",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "lead_pipeline",
+   "label": "Reserved lead pipeline",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "attempt",
+   "label": "Attempt",
+   "fieldtype": "Link",
+   "options": "AI Lead Attempt",
+   "search_index": 1
+  },
+  {
+   "fieldname": "agent",
+   "label": "Agent",
+   "fieldtype": "Link",
+   "options": "User",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "ownership_status",
+   "label": "Lead ownership",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "ownership_note",
+   "label": "Ownership details",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mapping",
+   "label": "Mapping",
+   "fieldtype": "Link",
+   "options": "Vobiz User Mapping"
+  },
+  {
+   "fieldname": "call_log",
+   "label": "Call Log",
+   "fieldtype": "Link",
+   "options": "Vobiz Call Log"
+  },
+  {
+   "fieldname": "expires_at",
+   "label": "Expires At",
+   "fieldtype": "Datetime",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Status",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "endpoint",
+   "label": "Endpoint",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "active_key",
+   "label": "Active Key",
+   "fieldtype": "Data",
+   "unique": 1
+  },
+  {
+   "fieldname": "release_reason",
+   "label": "Release Reason",
+   "fieldtype": "Small Text"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "autoname": "hash",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

@@ -1,0 +1,420 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Funnel Settings",
+ "engine": "InnoDB",
+ "creation": "2026-12-16 10:00:00.000000",
+ "modified": "2026-12-17 19:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "enabled",
+  "paused",
+  "shadow_mode",
+  "activated_at",
+  "company",
+  "pilot_only",
+  "pilot_numbers",
+  "wa_section",
+  "wa_channels",
+  "pipelines",
+  "wa_callback_permission",
+  "inbound_callback_permission",
+  "wa_notice",
+  "silence_seconds",
+  "business_did",
+  "inbound_pipeline",
+  "inbound_platform",
+  "inbound_user",
+  "care_section",
+  "care_enabled",
+  "care_company",
+  "care_trunk",
+  "care_service_user",
+  "care_reviewer",
+  "care_hours",
+  "care_playback_enabled",
+  "care_repeat_enabled",
+  "timing_section",
+  "window_start",
+  "window_end",
+  "max_attempts",
+  "review_user",
+  "transfer_section",
+  "browser_transfer_enabled",
+  "assignment_rule",
+  "prefer_previous",
+  "reservation_seconds",
+  "ring_seconds",
+  "service_section",
+  "delivery_mode",
+  "calling_flow_url",
+  "calling_flow_token",
+  "preflight_key",
+  "flow_guard_confirmed",
+  "dgx_url",
+  "shared_secret",
+  "max_concurrent",
+  "calls_per_second",
+  "max_retries",
+  "failure_threshold",
+  "cooldown_minutes",
+  "timeout_seconds",
+  "routes_confirmed",
+  "live_tested"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "label": "Enabled",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "paused",
+   "label": "Emergency pause",
+   "fieldtype": "Check",
+   "default": "1"
+  },
+  {
+   "fieldname": "shadow_mode",
+   "label": "Observe only (no calls or customer changes)",
+   "fieldtype": "Check",
+   "default": "1"
+  },
+  {
+   "fieldname": "activated_at",
+   "label": "Activated At",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "company",
+   "label": "Livkit company key",
+   "fieldtype": "Data",
+   "description": "Use the company key shown in the Calling Flow webhook URL."
+  },
+  {
+   "fieldname": "pilot_only",
+   "label": "Limit live intake and calls to approved test numbers",
+   "fieldtype": "Check",
+   "default": "1",
+   "description": "Applies to this funnel. Keep the upstream phone route and WhatsApp account isolated during testing."
+  },
+  {
+   "fieldname": "pilot_numbers",
+   "label": "Approved test numbers (E.164, one per line)",
+   "fieldtype": "Small Text",
+   "depends_on": "eval:doc.pilot_only",
+   "description": "An empty list blocks all live calls in pilot mode. Use only authorised internal participants."
+  },
+  {
+   "fieldname": "wa_section",
+   "label": "Enrolled channels and calling permission",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "wa_channels",
+   "label": "WhatsApp channel account IDs (one per line)",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "pipelines",
+   "label": "Dedicated CRM pipelines (one per line)",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "wa_callback_permission",
+   "label": "Enrolled WhatsApp accounts collect callback permission",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "inbound_callback_permission",
+   "label": "Enrolled inbound routes collect callback permission",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "wa_notice",
+   "label": "WhatsApp call notification",
+   "fieldtype": "Small Text",
+   "default": "जी, मैं आपकी समस्या समझ गई हूँ। आपकी बेहतर सहायता के लिए अभी आपको कॉल कर रही हूँ। कृपया कॉल उठा लीजिए।"
+  },
+  {
+   "fieldname": "silence_seconds",
+   "label": "Silence Seconds",
+   "fieldtype": "Int",
+   "default": "60"
+  },
+  {
+   "fieldname": "business_did",
+   "label": "Approved business DID (E.164)",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "inbound_pipeline",
+   "label": "Dedicated inbound CRM pipeline",
+   "fieldtype": "Link",
+   "options": "SR Lead Pipeline"
+  },
+  {
+   "fieldname": "inbound_platform",
+   "label": "Inbound lead platform",
+   "fieldtype": "Link",
+   "options": "SR Lead Platform"
+  },
+  {
+   "fieldname": "inbound_user",
+   "label": "CRM service user for new phone leads",
+   "fieldtype": "Link",
+   "options": "User",
+   "description": "Use an enabled service account allowed to create CRM leads with mobile, pipeline and platform fields."
+  },
+  {
+   "fieldname": "care_section",
+   "label": "Existing patient calls",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "care_enabled",
+   "label": "Enable patient care routing",
+   "fieldtype": "Check",
+   "default": "0",
+   "description": "Use the approved inbound route for this company. The main pause, observation and pilot controls still apply."
+  },
+  {
+   "fieldname": "care_company",
+   "label": "Patient care company",
+   "fieldtype": "Link",
+   "options": "Company",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "Link patient care to the ERP company that owns this Livkit workspace."
+  },
+  {
+   "fieldname": "care_trunk",
+   "label": "Approved inbound SIP trunk",
+   "fieldtype": "Data",
+   "depends_on": "eval:doc.care_enabled"
+  },
+  {
+   "fieldname": "care_service_user",
+   "label": "Patient care service account",
+   "fieldtype": "Link",
+   "options": "User",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "Use a dedicated account with the minimum patient and encounter permissions for this company."
+  },
+  {
+   "fieldname": "care_reviewer",
+   "label": "Assigned care reviewer",
+   "fieldtype": "Link",
+   "options": "User",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "Choose an enabled physician who can review this company's encounters. Resolve open tasks before changing reviewers."
+  },
+  {
+   "fieldname": "care_hours",
+   "label": "Care team hours for callers",
+   "fieldtype": "Small Text",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "Enter the approved hours in India time. These hours are separate from sales follow-ups."
+  },
+  {
+   "fieldname": "care_playback_enabled",
+   "label": "Allow spoken dosage instructions",
+   "fieldtype": "Check",
+   "default": "0",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "Keep off until identity checks and approved prescription playback have passed controlled tests."
+  },
+  {
+   "fieldname": "care_repeat_enabled",
+   "label": "Allow repeat treatment drafts",
+   "fieldtype": "Check",
+   "default": "0",
+   "depends_on": "eval:doc.care_enabled",
+   "description": "After spoken confirmation, create a draft for the assigned physician to review. Staff retain control of approval and submission."
+  },
+  {
+   "fieldname": "timing_section",
+   "label": "Follow-up schedule (Asia/Kolkata)",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "window_start",
+   "label": "Window Start",
+   "fieldtype": "Time",
+   "default": "10:00:00"
+  },
+  {
+   "fieldname": "window_end",
+   "label": "Window End",
+   "fieldtype": "Time",
+   "default": "20:00:00"
+  },
+  {
+   "fieldname": "max_attempts",
+   "label": "Max Attempts",
+   "fieldtype": "Int",
+   "default": "5"
+  },
+  {
+   "fieldname": "review_user",
+   "label": "Human review fallback",
+   "fieldtype": "Link",
+   "options": "User",
+   "description": "If the previous human and the current lead owner are unavailable, assign the review task to this enabled user."
+  },
+  {
+   "fieldname": "transfer_section",
+   "label": "Direct browser transfers",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "browser_transfer_enabled",
+   "label": "Enable verified direct browser transfers",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "assignment_rule",
+   "label": "Eligible agent pool",
+   "fieldtype": "Link",
+   "options": "New Assignement System Rule",
+   "description": "Only agents mapped in Vobiz to the lead's exact pipeline can receive a sales transfer. Blank mappings are excluded."
+  },
+  {
+   "fieldname": "prefer_previous",
+   "label": "Prefer previous agent",
+   "fieldtype": "Check",
+   "default": "1"
+  },
+  {
+   "fieldname": "reservation_seconds",
+   "label": "Reservation Seconds",
+   "fieldtype": "Int",
+   "default": "30"
+  },
+  {
+   "fieldname": "ring_seconds",
+   "label": "Ring Seconds",
+   "fieldtype": "Int",
+   "default": "15"
+  },
+  {
+   "fieldname": "service_section",
+   "label": "Livkit connection and call protection",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "delivery_mode",
+   "label": "Outbound delivery",
+   "fieldtype": "Select",
+   "options": "Calling Flow\nLegacy coordinator",
+   "default": "Calling Flow",
+   "description": "Use one route per attempt. A failed request never switches to the other route."
+  },
+  {
+   "fieldname": "calling_flow_url",
+   "label": "Calling Flow live webhook",
+   "fieldtype": "Small Text",
+   "depends_on": "eval:doc.delivery_mode=='Calling Flow'",
+   "description": "Copy the published HTTPS webhook URL from the Livkit Calling Flow. The company key must match."
+  },
+  {
+   "fieldname": "calling_flow_token",
+   "label": "Calling Flow bearer token",
+   "fieldtype": "Password",
+   "depends_on": "eval:doc.delivery_mode=='Calling Flow'",
+   "description": "Store the workflow credential without the Bearer prefix."
+  },
+  {
+   "fieldname": "preflight_key",
+   "label": "Before Call verification key",
+   "fieldtype": "Password",
+   "depends_on": "eval:doc.delivery_mode=='Calling Flow'",
+   "description": "Optional separate credential for the trusted dispatcher's final permission check. Leave blank for signed callbacks only."
+  },
+  {
+   "fieldname": "flow_guard_confirmed",
+   "label": "Dispatcher refuses calls without explicit Before Call approval",
+   "fieldtype": "Check",
+   "default": "0",
+   "depends_on": "eval:doc.delivery_mode=='Calling Flow'",
+   "description": "Verify this on the selected route before enabling live delivery, including a failed ERP request and a blocked response."
+  },
+  {
+   "fieldname": "dgx_url",
+   "label": "Legacy coordinator HTTPS origin",
+   "fieldtype": "Data",
+   "depends_on": "eval:doc.delivery_mode=='Legacy coordinator'"
+  },
+  {
+   "fieldname": "shared_secret",
+   "label": "Signed event secret",
+   "fieldtype": "Password",
+   "description": "Shared only with the trusted service that signs call events. Use at least 32 characters."
+  },
+  {
+   "fieldname": "max_concurrent",
+   "label": "Max Concurrent",
+   "fieldtype": "Int",
+   "default": "5"
+  },
+  {
+   "fieldname": "calls_per_second",
+   "label": "Calls Per Second",
+   "fieldtype": "Int",
+   "default": "1"
+  },
+  {
+   "fieldname": "max_retries",
+   "label": "Max Retries",
+   "fieldtype": "Int",
+   "default": "3"
+  },
+  {
+   "fieldname": "failure_threshold",
+   "label": "Failure Threshold",
+   "fieldtype": "Int",
+   "default": "5"
+  },
+  {
+   "fieldname": "cooldown_minutes",
+   "label": "Cooldown Minutes",
+   "fieldtype": "Int",
+   "default": "5"
+  },
+  {
+   "fieldname": "timeout_seconds",
+   "label": "Timeout Seconds",
+   "fieldtype": "Int",
+   "default": "10"
+  },
+  {
+   "fieldname": "routes_confirmed",
+   "label": "Scoped automation exclusions and DID routing verified",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "live_tested",
+   "label": "Carrier and customer permission checks completed",
+   "fieldtype": "Check",
+   "default": "0"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1
+  }
+ ],
+ "issingle": 1,
+ "track_changes": 1
+}

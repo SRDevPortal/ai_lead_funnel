@@ -1,0 +1,477 @@
+"""Offline signed DGX calls against the actual care gateway. All records are synthetic."""
+from contextlib import nullcontext
+from copy import deepcopy
+from datetime import date, datetime, time, timedelta
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+import ai_lead_funnel
+from ai_lead_funnel import policy
+
+
+class Row(dict):
+    __getattr__ = dict.get
+    __setattr__ = dict.__setitem__
+
+    def as_dict(self):
+        return self
+
+
+class CareTest(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 17, 12)
+        self.config = Row(company="D", care_company="ERP", enabled=1, paused=0, care_enabled=1,
+                          business_did="+15550100000", care_service_user="svc", care_reviewer="reviewer",
+                          care_trunk="laboratory", care_hours="Weekdays", care_playback_enabled=1,
+                          care_repeat_enabled=1, shared_secret=True, get_password=lambda *a, **k: "fixture",
+                          inbound_pipeline="test", browser_transfer_enabled=0, reservation_seconds=30,
+                          ring_seconds=15)
+        self.route = dict(company="D", call_id="call", sip_id="sip", room="room", trunk="laboratory",
+                          did=self.config.business_did, number="+15550101111")
+        self.counter = 0
+        self.docs = {}
+        self.add("Medical Department", "Kidney")
+        self.patient = self.add("Patient", "P", status="Active", patient_name="Test Patient",
+                                sr_medical_department="Kidney", mobile=self.route["number"],
+                                vobiz_mobile_last10="5550101111")
+        self.source = self.add("Patient Encounter", "E", company="ERP", patient="P", docstatus=0,
+                               encounter_date=date(2026, 12, 16), encounter_time=time(9),
+                               modified=self.now, sr_encounter_status="PRX Ready", sr_pe_instruction="Example",
+                               appointment="prior", sr_pe_paid_amount=200, sr_pe_order_items=[{"item": "prior"}])
+        self.versions = [Row(owner="doctor", data=json.dumps(
+            {"changed": [["sr_encounter_status", "PRX Requested", "PRX Ready"]]}))]
+        self.frappe, self.safety = Mock(), Mock()
+        self.frappe.session = Row(user="Guest")
+        self.frappe.flags = Row()
+        self.frappe._dict = Row
+        self.frappe.set_user.side_effect = lambda user: setattr(self.frappe.session, "user", user)
+        self.frappe.get_single.return_value = self.config
+        self.frappe.get_doc.side_effect = self.get_doc
+        self.frappe.get_all.side_effect = self.get_all
+        self.frappe.get_roles.side_effect = lambda u: ["Physician"] if u in ("doctor", "reviewer") else []
+        self.frappe.get_meta.return_value.has_field.side_effect = lambda f: f != "company"
+        self.frappe.has_permission.return_value = True
+        self.frappe.db.get_value.side_effect = self.get_value
+        self.frappe.db.set_value.side_effect = lambda dt, name, fields: self.docs[dt, name].update(fields)
+        self.frappe.db.exists.side_effect = lambda dt, key: dt == "DocType" or (dt, str(key)) in self.docs
+        self.frappe.db.sql.side_effect = self.sql
+        self.frappe.db.rollback.side_effect = self.rollback
+        self.frappe.cache.lock.side_effect = lambda *a, **kw: nullcontext()
+        self.frappe.utils = Row(now_datetime=lambda: self.now, now=lambda: self.now.isoformat(),
+                                get_datetime=lambda value: value, getdate=lambda value: value,
+                                get_time=lambda value: value, cint=lambda value: int(value or 0))
+        self.frappe.throw.side_effect = PermissionError
+        self.frappe.whitelist.side_effect = lambda **kwargs: lambda fn: fn
+        self.safety.get_blocked_reason.return_value = ""
+        self.safety.get_working_hours_block_reason.return_value = ""
+        self.lifecycle, self.vsc = Mock(), Mock()
+        self.agent = Row(name="browser", user="agent", enabled=1, accept_calls=1,
+                         queue_source="Patient", browser_softphone_enabled=1, browser_softphone_username="agent",
+                         availability_status="Available")
+        self.lifecycle.TERMINAL = {"Cancelled", "Completed", "Failed"}
+        self.lifecycle.MappingLockBusy = BlockingIOError
+        self.lifecycle.assert_available = Mock()
+        self.lifecycle.lock_mapping.return_value = self.agent
+        self.lifecycle.lock_call.side_effect = lambda name: (self.agent, self.docs["Vobiz Call Log", name])
+        self.lifecycle.context.side_effect = lambda log: json.loads(log.request_json)
+        self.lifecycle.finish_locked.side_effect = self.finish
+        self.vsc.get_settings.return_value = Row(enable_cdr_sync=True)
+        self.vsc.CALL_DEVICE_BROWSER_SOFTPHONE = self.vsc.get_call_device.return_value = "Browser Softphone"
+        self.vsc.get_profile_endpoint_uri.return_value = "sip:agent@pbx.test"
+        self.vsc.get_browser_softphone_registrar.return_value = "pbx.test"
+        modules = {
+            "frappe": self.frappe, "frappe.utils": self.frappe.utils,
+            "vobiz_click_to_call.services.safety": self.safety,
+            "vobiz_click_to_call.services.numbers": Row(normalize_phone_number=lambda n: n),
+            "vobiz_click_to_call.api.inbound": Row(patient_route_mappings=lambda p: [self.agent]),
+            "vobiz_click_to_call.api.call": Row(mark_mapping_busy=self.busy),
+            "vobiz_click_to_call.api.console": Row(is_agent_console_online=lambda u: True),
+            "vobiz_click_to_call.services.patient_routing": Row(patient_matches_mapping=lambda p, m: True),
+            "vobiz_click_to_call.services.queue_sources": Row(queue_includes=lambda queue, target: queue == target),
+            "vobiz_system_call.api": Row(lifecycle=self.lifecycle, settings=self.vsc),
+            "vobiz_system_call.api.settings": self.vsc,
+        }
+        context = patch.dict(sys.modules, modules)
+        context.start()
+        self.addCleanup(context.stop)
+        for name in ("care_identity", "core", "agents", "care_transfer", "care_clinical",
+                     "care_actions", "care", "api"):
+            key = "ai_lead_funnel." + name
+            spec = spec_from_file_location(key, Path(ai_lead_funnel.__file__).with_name(name + ".py"))
+            module = module_from_spec(spec)
+            sys.modules[key] = module
+            spec.loader.exec_module(module)
+            setattr(self, name, module)
+            context = patch.object(ai_lead_funnel, name, module, create=True)
+            context.start()
+            self.addCleanup(context.stop)
+        for section, table, practitioner in self.care_clinical.SECTIONS:
+            self.source[table] = [Row(drug_code=section, drug_name=section, dosage_form="Form",
+                strength=1, strength_uom="Unit", dosage="Dose", period="Period",
+                medication_request="old", sr_drug_instruction="Instruction", comment="Note")]
+            self.source[practitioner] = "reviewer"
+
+    def add(self, dt, name, **values):
+        self.docs[dt, name] = row = Row(doctype=dt, name=name, creation=self.now, **values)
+        return row
+
+    def busy(self, name, log):
+        self.agent.update(current_call_log=log, availability_status="Busy", accept_calls=0)
+
+    def finish(self, mapping, log, event, status):
+        if mapping.current_call_log == log.name:
+            mapping.update(current_call_log=None, availability_status="Available", accept_calls=1)
+        log.status = status
+
+    def sql(self, query, params=None, **kwargs):
+        if "information_schema.STATISTICS" in query:
+            return list(self.care_identity.INDEXES)
+        if "tabPatient Encounter" in query:
+            return [self.source]
+        raise AssertionError(query)
+
+    def rollback(self):
+        self.docs = self.prior
+        self.source = self.docs["Patient Encounter", "E"]
+        self.patient = self.docs["Patient", "P"]
+
+    def get_doc(self, dt, name=None, **kwargs):
+        if not isinstance(dt, dict):
+            return self.docs[dt, name]
+        row = Row(dt)
+
+        def insert(**options):
+            if row.doctype == "Patient Encounter" and getattr(self, "corrupt", False):
+                row.drug_prescription[0]["dosage"] = "Mutated by hook"
+            if row.doctype == "ToDo" and getattr(self, "deny_task", False):
+                raise PermissionError()
+            row.name = options.get("set_name") or "doc-" + str(len(self.docs))
+            row.creation = self.now
+            row.pop("insert")
+            self.docs[row.doctype, row.name] = row
+            return row
+        row.insert = insert
+        return row
+
+    def get_all(self, dt, filters=None, pluck=None, **kwargs):
+        if dt == "Version":
+            return self.versions
+        if dt == "Vobiz User Mapping":
+            return ["agent"]
+        rows = [r for (key, _), r in self.docs.items() if key == dt]
+        for key, value in (filters or {}).items():
+            if not isinstance(value, list):
+                rows = [r for r in rows if r.get(key) == value]
+            elif value[0] == "in":
+                rows = [r for r in rows if r.get(key) in value[1]]
+            elif value[0] == "is":
+                rows = [r for r in rows if r.get(key)]
+            elif value[0] == "<=":
+                rows = [r for r in rows if r.get(key) and r[key] <= value[1]]
+        return [r[pluck] for r in rows] if pluck else rows
+
+    def get_value(self, dt, key, field="name", **kwargs):
+        if dt == "User":
+            return True
+        if isinstance(key, dict):
+            row = next(iter(self.get_all(dt, key)), None)
+        else:
+            row = self.docs.get((dt, key))
+        return (row if isinstance(field, list) else row.get(field)) if row else None
+
+    def event(self, action, **extra):
+        self.counter += 1
+        payload = dict(self.route, type="care_" + action, event_id=str(self.counter))
+        if action != "route":
+            payload.update(care_id=self.care_id, session="session")
+        payload.update(extra)
+        raw = json.dumps(payload).encode()
+        timestamp = str(int(self.api.time.time()))
+        self.frappe.request.get_data.return_value = raw
+        self.frappe.request.headers = {
+            "X-Funnel-Timestamp": timestamp, "X-Funnel-Signature": policy.signature("fixture", timestamp, raw),
+        }
+        self.prior = {key: Row(deepcopy(dict(value))) for key, value in self.docs.items()}
+        response = self.api.event()
+        self.assertEqual(self.frappe.session.user, "Guest")
+        return response
+
+    def begin(self, reason=None, audience="existing_patient"):
+        result = self.event("route")
+        self.assertEqual(result.get("audience"), audience, result)
+        self.care_id = result["care_id"]
+        self.assertEqual(self.event("start"), {"status": "ok"})
+        if reason:
+            return self.event("reserve", reason=reason, refer_enabled=bool(self.config.browser_transfer_enabled))
+
+    def preview(self, **extra):
+        plan = self.event("plan")
+        self.assertEqual(plan["count"], 3)
+        args = dict(reason="repeat", customer_name="Test Patient", customer_address="Test Lane",
+                    source_hash=plan["source_hash"])
+        args.update(extra)
+        return self.event("preview", **args)
+
+    def confirm(self, preview, **extra):
+        args = dict(confirmation_id="confirmation", confirmed=True, preview_id=preview["preview_id"])
+        args.update(extra)
+        return self.event("confirm", **args)
+
+    def test_only_unmatched_number_routes_to_sales(self):
+        self.assertEqual(self.event("route", number="+15550102222"),
+                         {"status": "ok", "audience": "new_enquiry"})
+        self.assertFalse(self.care_identity.sales_allowed(self.config, self.route["number"]))
+        self.config.care_enabled = 0
+        self.assertFalse(self.care_identity.sales_allowed(self.config, self.route["number"]))
+        self.assertTrue(self.care_identity.sales_allowed(self.config, "+15550102222"))
+        self.assertEqual(self.event("route")["status"], "blocked")
+
+    def test_crm_only_site_and_failed_patient_lookup(self):
+        self.config.care_enabled = 0
+        self.frappe.db.exists.side_effect = lambda dt, key: False
+        self.assertTrue(self.care_identity.sales_allowed(self.config, "+15550102222"))
+        self.config.care_enabled = 1
+        self.assertFalse(self.care_identity.sales_allowed(self.config, "+15550102222"))
+        self.assertTrue(any("before enabling care" in err for err in self.care.readiness(self.config)))
+        self.config.care_enabled = 0
+        self.frappe.db.exists.side_effect = RuntimeError()
+        self.assertFalse(self.care_identity.sales_allowed(self.config, "+15550102222"))
+
+    def test_verified_patient_receives_only_the_department_routing_contract(self):
+        result = self.event("route")
+        self.assertEqual(result, dict(status="ok", audience="existing_patient", care_id=result["care_id"],
+                                      customer_type="existing_patient", sr_medical_department="Kidney"))
+        self.assertEqual(result, self.event("route"))
+        self.assertNotIn("Kidney", str(self.get_all("AI Funnel Event")))
+        self.assertLessEqual(len(self.get_all("AI Care Session")[0].binding), 140)
+        for key in ("sr_medical_department", "sr_lead_pipeline", "customer_type", "patient"):
+            self.assertEqual(self.event("route", **{key: "spoofed"}), {"status": "blocked"})
+
+    def test_unverified_department_is_neutral_and_cannot_enter_sales(self):
+        for i, value in enumerate((None, "", " ", "Kidney ", "Missing", "Kidney\n")):
+            self.patient.sr_medical_department = value
+            result = self.event("route", room=f"room-{i}", call_id=f"call-{i}", sip_id=f"sip-{i}")
+            self.assertEqual(result, dict(status="ok", audience="neutral", care_id=result["care_id"]))
+            self.assertFalse(self.care_identity.sales_allowed(self.config, self.route["number"]))
+
+    def test_department_change_rejects_replay_and_releases_unconnected_agent(self):
+        self.config.browser_transfer_enabled = 1
+        res = self.begin("dosage")
+        self.add("Medical Department", "Other")
+        self.patient.sr_medical_department = "Other"
+        self.assertEqual(self.event("route"), {"status": "blocked"})
+        self.assertIsNone(self.agent.current_call_log)
+        self.assertEqual(self.event("transferring", reservation_id=res["reservation_id"], confirmed=True),
+                         {"status": "blocked"})
+        self.assertEqual(self.event("prescription"), {"status": "blocked"})
+        self.assertEqual(self.event("end", reason="ended"), {"status": "ok"})
+
+    def test_permission_loss_before_greeting_blocks_session_and_routing_data(self):
+        self.care_id = self.event("route")["care_id"]
+        self.frappe.has_permission.side_effect = lambda dt, *a, **kw: dt != "Patient"
+        self.assertEqual(self.event("start"), {"status": "blocked"})
+        self.assertEqual(self.event("route"), {"status": "blocked"})
+
+    def test_replay_and_authentication_are_bound_to_the_original_call(self):
+        first = self.event("route")
+        self.assertEqual(first, self.event("route"))
+        self.care_id = first["care_id"]
+        for key in ("room", "trunk", "did", "number", "call_id", "sip_id", "care_id"):
+            self.assertEqual(self.event("start", **{key: "different"})["status"], "blocked")
+        self.assertEqual(self.event("start", event_id="once")["status"], "ok")
+        self.assertEqual(self.event("start", event_id="once", session="another")["status"], "blocked")
+        self.assertEqual(self.event("reserve", reason="dosage", session="another")["status"], "blocked")
+        self.assertEqual(self.event("plan", patient="P")["status"], "blocked")
+        self.frappe.request.headers["X-Funnel-Signature"] = "0" * 64
+        with self.assertRaises(PermissionError):
+            self.api.event()
+
+    def test_ambiguous_match_keeps_all_patient_records_private_but_allows_task(self):
+        self.add("Patient", "P2", vobiz_phone_last10=self.patient.vobiz_mobile_last10)
+        self.begin("identity", "neutral")
+        self.assertEqual(self.event("prescription")["status"], "blocked")
+        self.assertEqual(self.event("task", reason="identity")["status"], "ok")
+        self.assertIsNone(self.get_all("Issue")[0].patient)
+
+    def test_missing_indexes_wrong_company_and_stale_last_ten_are_neutral(self):
+        self.source.company = "elsewhere"
+        self.assertEqual(self.event("route")["audience"], "neutral")
+        self.source.company = "ERP"
+        self.patient.mobile = "+445550101111"
+        self.assertEqual(self.care_identity.match(self.route["number"])[0], "neutral")
+        self.frappe.db.sql.side_effect = lambda *a, **k: []
+        self.assertFalse(self.care_identity.sales_allowed(self.config, "+15550102222"))
+
+    def test_patient_changed_midcall_and_family_requests_block_clinical_actions(self):
+        self.begin("family")
+        self.event("reserve", reason="dosage", refer_enabled=False)
+        self.assertEqual(self.event("prescription")["status"], "blocked")
+        self.patient.status = "Disabled"
+        self.assertEqual(self.event("reserve", reason="repeat", refer_enabled=False)["status"], "blocked")
+
+    def test_human_first_then_approved_unsubmitted_medications_no_audit_disclosure(self):
+        self.begin()
+        self.assertEqual(self.event("prescription")["status"], "blocked")
+        self.assertEqual(self.event("reserve", reason="dosage", refer_enabled=False)["status"], "unavailable")
+        result = self.event("prescription")
+        self.assertEqual([m["section"] for m in result["medicines"]], ["Ayurvedic", "Homeopathic", "Allopathic"])
+        self.assertNotIn("Instruction", str(self.get_all("AI Funnel Event")))
+        self.assertEqual(self.event("end", reason="ended")["status"], "ok")
+        self.assertEqual(self.event("prescription")["status"], "blocked")
+
+    def test_prior_approval_never_covers_pending_or_later_edits(self):
+        self.source.sr_encounter_status = "PRX Print"
+        self.versions.insert(0, Row(owner="logistics",
+            data=json.dumps({"changed": [["sr_encounter_status", "PRX Ready", "PRX Print"]]})))
+        self.assertTrue(self.care_clinical.approved(self.source))
+        self.versions.insert(0, Row(owner="agent", data=json.dumps(
+            {"row_changed": [["drug_prescription", 0, "row", [["medication_request", "", "link"]]]]})))
+        self.assertTrue(self.care_clinical.approved(self.source))
+        self.versions.pop(0)
+        self.versions.insert(0, Row(owner="agent", data=json.dumps({"row_changed": [["drug_prescription"]]})))
+        self.assertFalse(self.care_clinical.approved(self.source))
+        self.versions.pop(0)
+        self.versions[1].owner = "agent"
+        self.assertFalse(self.care_clinical.approved(self.source))
+        for state in ("Draft", "Cancelled", "PRX Hold", "PRX Requested"):
+            self.source.sr_encounter_status = state
+            self.assertFalse(self.care_clinical.approved(self.source))
+
+    def test_incomplete_or_contradictory_directions_require_review(self):
+        self.begin("dosage")
+        row = self.source.drug_prescription[0]
+        row.update(dosage_by_interval=1, interval=3, interval_uom="Hour")
+        self.assertEqual(self.event("prescription")["status"], "review")
+        row = self.source.drug_prescription[0]
+        row.dosage = ""
+        self.assertEqual(self.event("prescription")["medicines"][0]["interval"], "3")
+        row.comment = "<speak>invalid</speak>"
+        self.assertEqual(self.event("prescription")["status"], "review")
+
+    def test_only_exact_repeat_after_yes_and_single_assigned_task(self):
+        self.begin("repeat")
+        preview = self.preview()
+        self.assertEqual(self.preview()["preview_id"], preview["preview_id"])
+        self.assertEqual(self.confirm(preview, confirmed=False)["status"], "review")
+        self.assertEqual(self.confirm(preview)["status"], "ok")
+        self.assertEqual(self.confirm(preview)["status"], "ok")
+        source, draft = self.get_all("Patient Encounter")
+        self.assertEqual((draft.docstatus, draft.sr_encounter_status, draft.sr_encounter_type,
+                          draft.sr_encounter_place, draft.sr_encounter_source),
+                         (0, "Draft", "Followup", "Online", "Vobiz"))
+        self.assertEqual(self.care_clinical.digest(draft), self.care_clinical.digest(source))
+        self.assertFalse(draft.appointment or draft.sr_pe_order_items or draft.sr_pe_paid_amount)
+        self.assertNotIn("medication_request", draft.drug_prescription[0])
+        self.assertEqual(self.get_all("ToDo")[0].reference_name, draft.name)
+        self.assertEqual(self.get_all("ToDo")[0].allocated_to, "reviewer")
+        self.assertEqual(self.get_all("AI Care Session")[0].review_status, "Pending")
+        self.assertNotIn("Test Lane", str(self.get_all("AI Funnel Event")))
+        self.assertFalse(self.get_all("CRM Lead") or self.get_all("Sales Invoice"))
+        self.route.update(call_id="c2", room="r2", sip_id="s2")
+        self.begin("repeat")
+        self.assertEqual(self.event("plan")["status"], "review")
+
+    def test_stale_source_wrong_name_and_modified_address_invalidate_consent(self):
+        self.begin("repeat")
+        preview = self.preview()
+        changed = self.preview(customer_address="Corrected Lane")
+        self.assertNotEqual(preview["preview_id"], changed["preview_id"])
+        self.assertEqual(self.confirm(preview)["status"], "review")
+        self.source.drug_prescription[0].dosage = "Changed"
+        self.assertEqual(self.confirm(changed)["status"], "review")
+        self.assertEqual(self.preview(customer_name="Different patient")["status"], "review")
+        self.assertEqual(len(self.get_all("Patient Encounter")), 1)
+
+    def test_repeat_and_opt_out_reject_non_boolean_consent(self):
+        self.begin("repeat")
+        preview = self.preview()
+        for value in (None, 1, "yes", "true"):
+            self.assertEqual(self.confirm(preview, confirmed=value)["status"], "review")
+            self.assertEqual(self.event("opt_out", confirmed=value)["status"], "blocked")
+        self.assertEqual(len(self.get_all("Patient Encounter")), 1)
+        self.assertFalse(self.get_all("ToDo"))
+        self.safety.block_number.assert_not_called()
+
+    def test_expired_preview_cannot_issue_a_draft(self):
+        self.begin("repeat")
+        preview = self.preview()
+        self.now += timedelta(seconds=61)
+        self.assertEqual(self.confirm(preview)["status"], "review")
+        self.assertEqual(len(self.get_all("Patient Encounter")), 1)
+
+    def test_saved_mismatch_or_task_failure_rolls_back_entire_request(self):
+        self.begin("repeat")
+        preview = self.preview()
+        self.corrupt = True
+        self.assertEqual(self.confirm(preview)["status"], "review")
+        self.assertEqual(len(self.get_all("Patient Encounter")), 1)
+        self.corrupt, self.deny_task = False, True
+        self.assertEqual(self.confirm(preview)["status"], "review")
+        self.assertEqual(len(self.get_all("Patient Encounter")), 1)
+        self.assertFalse(self.get_all("ToDo"))
+        self.assertEqual(self.frappe.db.rollback.call_count, 2)
+
+    def test_issue_dedup_and_callback_without_clinical_content_in_assignment(self):
+        self.begin("person")
+        args = dict(reason="person", callback_at="2026-12-18 13:00:00")
+        self.assertEqual(self.event("task", **args), {"status": "ok", "care_hours": "Weekdays"})
+        self.assertEqual(self.event("task", **args)["status"], "ok")
+        self.assertEqual(len(self.get_all("Issue")), 1)
+        self.assertEqual(len(self.get_all("ToDo")), 1)
+        self.assertEqual(self.get_all("Issue")[0].patient, "P")
+        self.assertNotIn("Test Patient", self.get_all("ToDo")[0].description)
+
+    def test_shipping_limited_to_patient_and_company_without_tracking_or_address(self):
+        self.begin("shipment")
+        shipment = self.add("Shipment Tracking Shipment", "SHIP", patient="P", patient_encounter="E",
+                            company="ERP", normalized_status="In_Transit", shipkia_estimated_delivery=date(2026, 12, 20),
+                            address="Private", tracking="Private")
+        self.assertEqual(self.event("shipping"), dict(
+            status="ok", shipment_status="In Transit", expected_delivery="2026-12-20"))
+        shipment.company = "Different"
+        self.assertEqual(self.event("shipping")["status"], "review")
+
+    def test_verified_browser_reservation_requires_consent_then_unknown_never_retries(self):
+        self.config.browser_transfer_enabled = 1
+        reserved = self.begin("dosage")
+        self.assertEqual(reserved["endpoint"], "sip:agent@pbx.test")
+        args = dict(reservation_id=reserved["reservation_id"])
+        self.assertEqual(self.event("prescription")["status"], "blocked")
+        self.assertEqual(self.event("transferring", **args)["status"], "blocked")
+        self.assertEqual(self.event("transferring", confirmed="true", **args)["status"], "blocked")
+        self.assertEqual(self.event("transferring", confirmed=1, **args)["status"], "blocked")
+        self.assertEqual(self.event("transferring", confirmed=True, **args)["status"], "ok")
+        self.assertEqual(self.event("transfer_unknown", **args)["status"], "ok")
+        self.assertEqual(self.event("reserve", reason="dosage", refer_enabled=True)["status"], "blocked")
+        self.assertTrue(self.agent.current_call_log)
+        self.assertFalse(self.get_all("CRM Lead"))
+
+    def test_transfer_decline_releases_mapping_and_permits_approved_support(self):
+        self.config.browser_transfer_enabled = 1
+        result = self.begin("dosage")
+        event_id = str(self.counter)
+        self.assertEqual(self.event("decline", reservation_id=result["reservation_id"])["status"], "ok")
+        self.assertEqual(self.event("reserve", reason="dosage", refer_enabled=True, event_id=event_id)["status"],
+                         "blocked")
+        self.assertIsNone(self.agent.current_call_log)
+        self.assertEqual(self.event("prescription")["status"], "ok")
+
+    def test_reserved_timeout_releases_agent_but_not_a_later_call(self):
+        self.config.browser_transfer_enabled = 1
+        self.begin("person")
+        self.now += timedelta(seconds=40)
+        self.agent.current_call_log = "unrelated-call"
+        self.care_transfer.sweep()
+        self.assertEqual(self.agent.current_call_log, "unrelated-call")
+        self.assertEqual(self.get_all("AI Care Session")[0].assistance, "Unavailable")
+
+    def test_opt_out_blocks_at_vobiz_even_after_pause(self):
+        self.begin("person")
+        self.config.paused = 1
+        self.assertEqual(self.event("opt_out", confirmed=True)["status"], "ok")
+        self.safety.block_number.assert_called_once_with(phone_number=self.route["number"], reason="Do Not Call")
+        self.assertFalse(self.get_all("CRM Lead"))

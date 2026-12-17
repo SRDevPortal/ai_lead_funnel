@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+.env*
+build/
+dist/
+
+# Private site configuration, local training fixtures and operator backups.
+*.pem
+*.key
+*.log
+*.sql*
+*.tar*
+*.bak
+*.sqlite*
+**/secrets/
+site_config.json
+ai_lead_funnel/lab.py
+ai_lead_funnel/lab_seed.py
+ai_lead_funnel/ai_lead_funnel/page/nira_test_lab/
+tests/test_lab_seed.py
+tests/nira_test_lab_ui.js
+ops/ai-lead-funnel-local.service

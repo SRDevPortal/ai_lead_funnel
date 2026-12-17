@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Lead Funnel timer for Frappe site %i
+After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/frappe-bench/sites
+ExecStart=%h/frappe-bench/env/bin/python -B -m ai_lead_funnel.timer %i
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

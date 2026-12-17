@@ -1,0 +1,259 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Lead Funnel",
+ "engine": "InnoDB",
+ "creation": "2026-12-16 10:00:00.000000",
+ "modified": "2026-12-17 19:24:10.200000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "lead",
+  "source",
+  "conversation",
+  "state",
+  "attempt_count",
+  "level",
+  "qualification",
+  "junk_reason",
+  "evidence",
+  "summary",
+  "permission_to_call",
+  "paused",
+  "last_attempt",
+  "next_attempt",
+  "callback_at",
+  "previous_agent",
+  "current_attempt",
+  "stop_reason",
+  "invoice",
+  "review_task",
+  "wa_section",
+  "wa_message",
+  "wa_due_at",
+  "wa_notice_id",
+  "wa_notice_state",
+  "wa_turn",
+  "wa_pending_since",
+  "wa_screened_message",
+  "origin_campaign",
+  "department",
+  "sr_lead_pipeline",
+  "language",
+  "customer_key",
+  "shadow"
+ ],
+ "fields": [
+  {
+   "fieldname": "lead",
+   "label": "Lead",
+   "fieldtype": "Link",
+   "options": "CRM Lead",
+   "unique": 1,
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source",
+   "label": "Source",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "conversation",
+   "label": "Conversation",
+   "fieldtype": "Link",
+   "options": "Chat Conversation",
+   "search_index": 1
+  },
+  {
+   "fieldname": "state",
+   "label": "State",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "attempt_count",
+   "label": "Attempt Count",
+   "fieldtype": "Int",
+   "default": "0",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "level",
+   "label": "Level",
+   "fieldtype": "Int",
+   "default": "1",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "qualification",
+   "label": "Qualification",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "junk_reason",
+   "label": "Junk Reason",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "evidence",
+   "label": "Evidence",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "summary",
+   "label": "Summary",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "permission_to_call",
+   "label": "Permission To Call",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "paused",
+   "label": "Paused",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "last_attempt",
+   "label": "Last Attempt",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "next_attempt",
+   "label": "Next Attempt",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "callback_at",
+   "label": "Callback At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "previous_agent",
+   "label": "Previous Agent",
+   "fieldtype": "Link",
+   "options": "User"
+  },
+  {
+   "fieldname": "current_attempt",
+   "label": "Current Attempt",
+   "fieldtype": "Link",
+   "options": "AI Lead Attempt"
+  },
+  {
+   "fieldname": "stop_reason",
+   "label": "Stop Reason",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "invoice",
+   "label": "Invoice",
+   "fieldtype": "Link",
+   "options": "Sales Invoice"
+  },
+  {
+   "fieldname": "review_task",
+   "label": "Review Task",
+   "fieldtype": "Link",
+   "options": "ToDo"
+  },
+  {
+   "fieldname": "wa_section",
+   "label": "WhatsApp",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "wa_message",
+   "label": "Wa Message",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "wa_due_at",
+   "label": "Wa Due At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "wa_notice_id",
+   "label": "Wa Notice Id",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "wa_notice_state",
+   "label": "Wa Notice State",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "wa_turn",
+   "label": "Wa Turn",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "wa_pending_since",
+   "label": "Wa Pending Since",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "wa_screened_message",
+   "label": "Wa Screened Message",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "origin_campaign",
+   "label": "Origin Campaign",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "department",
+   "fieldtype": "Data",
+   "label": "Legacy department",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "sr_lead_pipeline",
+   "fieldtype": "Data",
+   "label": "Lead pipeline",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "language",
+   "label": "Language",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "customer_key",
+   "label": "Customer Key",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "shadow",
+   "label": "Shadow",
+   "fieldtype": "Check",
+   "default": "0"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "autoname": "hash",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

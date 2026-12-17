@@ -1,0 +1,20 @@
+{
+ "creation": "2026-12-17 14:00:00.000000",
+ "doctype": "Page",
+ "docstatus": 0,
+ "title": "Patient Care Review",
+ "name": "ai-care-review",
+ "page_name": "ai-care-review",
+ "module": "AI Lead Funnel",
+ "modified": "2026-12-17 14:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "standard": "Yes",
+ "system_page": 0,
+ "roles": [
+  {
+   "role": "Physician"
+  }
+ ],
+ "icon": "healthcare"
+}

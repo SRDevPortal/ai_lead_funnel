@@ -1,0 +1,103 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Funnel Event",
+ "engine": "InnoDB",
+ "creation": "2026-12-16 10:00:00.000000",
+ "modified": "2026-12-16 10:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "event_id",
+  "kind",
+  "status",
+  "funnel",
+  "attempt",
+  "due_at",
+  "tries",
+  "error",
+  "payload",
+  "digest",
+  "response"
+ ],
+ "fields": [
+  {
+   "fieldname": "event_id",
+   "label": "Event Id",
+   "fieldtype": "Data",
+   "unique": 1
+  },
+  {
+   "fieldname": "kind",
+   "label": "Kind",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Status",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "funnel",
+   "label": "Funnel",
+   "fieldtype": "Link",
+   "options": "AI Lead Funnel",
+   "search_index": 1
+  },
+  {
+   "fieldname": "attempt",
+   "label": "Attempt",
+   "fieldtype": "Link",
+   "options": "AI Lead Attempt"
+  },
+  {
+   "fieldname": "due_at",
+   "label": "Due At",
+   "fieldtype": "Datetime",
+   "search_index": 1
+  },
+  {
+   "fieldname": "tries",
+   "label": "Tries",
+   "fieldtype": "Int",
+   "default": "0"
+  },
+  {
+   "fieldname": "error",
+   "label": "Error",
+   "fieldtype": "Small Text",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "payload",
+   "label": "Payload",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "digest",
+   "label": "Digest",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "response",
+   "label": "Response",
+   "fieldtype": "Long Text"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "autoname": "hash",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

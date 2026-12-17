@@ -1,0 +1,280 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Lead Attempt",
+ "engine": "InnoDB",
+ "creation": "2026-12-16 10:00:00.000000",
+ "modified": "2026-12-17 19:24:10.200000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "funnel",
+  "lead",
+  "level",
+  "direction",
+  "delivery_mode",
+  "sr_lead_pipeline",
+  "route_key",
+  "status",
+  "day_key",
+  "date_started",
+  "number",
+  "did",
+  "call_id",
+  "flow_execution_id",
+  "external_call_key",
+  "provider_uuid",
+  "sip_id",
+  "started_at",
+  "dial_authorized_at",
+  "dial_started_at",
+  "cancel_requested",
+  "answered_at",
+  "ended_at",
+  "counted",
+  "outcome",
+  "summary",
+  "agent",
+  "reservation",
+  "transfer_status",
+  "call_log",
+  "disposition",
+  "duration",
+  "attempts_sent",
+  "next_retry",
+  "last_error",
+  "request_body",
+  "voice_revision"
+ ],
+ "fields": [
+  {
+   "fieldname": "funnel",
+   "label": "Funnel",
+   "fieldtype": "Link",
+   "options": "AI Lead Funnel",
+   "search_index": 1
+  },
+  {
+   "fieldname": "lead",
+   "label": "Lead",
+   "fieldtype": "Link",
+   "options": "CRM Lead",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "level",
+   "label": "Level",
+   "fieldtype": "Int",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "direction",
+   "label": "Direction",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "delivery_mode",
+   "label": "Delivery route",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sr_lead_pipeline",
+   "label": "Lead pipeline at dispatch",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "route_key",
+   "label": "Routing fingerprint",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Status",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "day_key",
+   "label": "Day Key",
+   "fieldtype": "Data",
+   "unique": 1
+  },
+  {
+   "fieldname": "date_started",
+   "label": "Date Started",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "number",
+   "label": "Number",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "did",
+   "label": "Did",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "call_id",
+   "label": "Call Id",
+   "fieldtype": "Data",
+   "search_index": 1
+  },
+  {
+   "fieldname": "flow_execution_id",
+   "label": "Calling Flow execution ID",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "external_call_key",
+   "label": "Company call fingerprint",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "provider_uuid",
+   "label": "Provider Uuid",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "sip_id",
+   "label": "Sip Id",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "started_at",
+   "label": "Started At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "dial_authorized_at",
+   "label": "Dial authorized at",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dial_started_at",
+   "label": "Dial confirmed at",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cancel_requested",
+   "label": "Cancellation requested",
+   "fieldtype": "Check",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "answered_at",
+   "label": "Answered At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "ended_at",
+   "label": "Ended At",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "counted",
+   "label": "Counted",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "outcome",
+   "label": "Outcome",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "summary",
+   "label": "Summary",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "agent",
+   "label": "Agent",
+   "fieldtype": "Link",
+   "options": "User"
+  },
+  {
+   "fieldname": "reservation",
+   "label": "Reservation",
+   "fieldtype": "Link",
+   "options": "AI Agent Reservation"
+  },
+  {
+   "fieldname": "transfer_status",
+   "label": "Transfer Status",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "call_log",
+   "label": "Call Log",
+   "fieldtype": "Link",
+   "options": "Vobiz Call Log"
+  },
+  {
+   "fieldname": "disposition",
+   "label": "Disposition",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "duration",
+   "label": "Duration",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "attempts_sent",
+   "label": "Attempts Sent",
+   "fieldtype": "Int",
+   "default": "0"
+  },
+  {
+   "fieldname": "next_retry",
+   "label": "Next Retry",
+   "fieldtype": "Datetime"
+  },
+  {
+   "fieldname": "last_error",
+   "label": "Last Error",
+   "fieldtype": "Small Text"
+  },
+  {
+   "fieldname": "request_body",
+   "label": "Request Body",
+   "fieldtype": "Long Text"
+  },
+  {
+   "fieldname": "voice_revision",
+   "label": "Voice Revision",
+   "fieldtype": "Data"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "autoname": "hash",
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

@@ -1,0 +1,57 @@
+.alf-care {
+    padding: var(--padding-lg) 0;
+    color: var(--text-color);
+}
+.alf-care .alf-care-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.alf-care td .alf-care-row { margin: 0; }
+.alf-care .alf-care-scroll { overflow-x: auto; }
+.alf-care .alf-care-empty {
+    padding: 40px 8px;
+    text-align: center;
+    color: var(--text-muted);
+    border: 1px dashed var(--border-color);
+    border-radius: var(--border-radius-lg);
+}
+.alf-care .table { margin-bottom: 16px; }
+.alf-care .table th, .alf-care .table td { vertical-align: middle; }
+.alf-care .table th { background: var(--control-bg); }
+.alf-care .alf-care-compare {
+    table-layout: fixed;
+    border: 1px solid var(--border-color);
+}
+.alf-care .alf-care-compare thead th { width: 50%; }
+.alf-care .alf-care-compare thead small { display: block; margin: 2px 0 8px; }
+.alf-care .alf-care-compare button { white-space: normal; overflow-wrap: anywhere; }
+.alf-care .alf-care-compare td {
+    border-inline-end: 1px solid var(--border-color);
+    vertical-align: top;
+}
+.alf-care .alf-care-compare td,
+.alf-care .alf-care-address { white-space: pre-wrap; overflow-wrap: anywhere; }
+.alf-care .alf-care-compare dl {
+    display: grid;
+    grid-template-columns: minmax(90px, 25%) 1fr;
+    gap: 4px 10px;
+    margin: 0;
+}
+.alf-care .alf-care-compare dt { color: var(--text-muted); font-weight: normal; }
+.alf-care .alf-care-compare dd { margin: 0; min-width: 0; }
+.alf-care .alf-care-compare dd:first-of-type { font-weight: 600; }
+.alf-care .alf-care-compare .alf-care-diff {
+    background: var(--alert-bg-warning, rgba(231, 154, 36, .14));
+    border-inline-start: 3px solid var(--orange-500);
+    padding-inline-start: 6px;
+}
+@media (max-width: 650px) {
+    .alf-care .alf-care-compare dl { display: block; }
+    .alf-care .alf-care-compare dt { font-size: var(--text-xs); }
+    .alf-care .alf-care-compare dd { margin-bottom: 6px; }
+    .alf-care .alf-care-compare th,
+    .alf-care .alf-care-compare td { padding: 8px; }
+}

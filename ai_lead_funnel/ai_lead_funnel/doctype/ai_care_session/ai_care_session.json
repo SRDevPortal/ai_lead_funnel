@@ -1,0 +1,331 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Care Session",
+ "engine": "InnoDB",
+ "creation": "2026-12-17 10:00:00.000000",
+ "modified": "2026-12-17 10:00:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "company",
+  "care_company",
+  "route_key",
+  "call_key",
+  "binding",
+  "voice_session",
+  "audience",
+  "patient",
+  "callback_number",
+  "state",
+  "started_at",
+  "ended_at",
+  "disposition",
+  "reason",
+  "staff_only",
+  "plan_digest",
+  "plan_until",
+  "assistance",
+  "agent",
+  "mapping",
+  "call_log",
+  "reservation_id",
+  "endpoint",
+  "hold_until",
+  "reviewer",
+  "issue",
+  "callback_task",
+  "preferred_at",
+  "source_encounter",
+  "source_digest",
+  "preview_id",
+  "preview_digest",
+  "preview_until",
+  "confirmation_key",
+  "customer_address",
+  "draft_encounter",
+  "review_task",
+  "review_status",
+  "reviewed_at",
+  "reviewed_by"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "label": "Company",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "care_company",
+   "label": "Care Company",
+   "fieldtype": "Link",
+   "options": "Company",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "route_key",
+   "label": "Route Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "call_key",
+   "label": "Call Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "binding",
+   "label": "Binding",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "voice_session",
+   "unique": 1,
+   "label": "Voice Session",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "audience",
+   "label": "Audience",
+   "fieldtype": "Select",
+   "options": "existing_patient\nneutral",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "patient",
+   "label": "Patient",
+   "fieldtype": "Link",
+   "options": "Patient",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "callback_number",
+   "label": "Callback Number",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "state",
+   "label": "State",
+   "fieldtype": "Select",
+   "options": "Routed\nConnected\nReserved\nTransferring\nTransferred\nUnknown\nEnded",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "started_at",
+   "label": "Started At",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ended_at",
+   "label": "Ended At",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "disposition",
+   "label": "Disposition",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reason",
+   "label": "Reason",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "staff_only",
+   "label": "Staff Only",
+   "fieldtype": "Check",
+   "default": "0",
+   "read_only": 1
+  },
+  {
+   "fieldname": "plan_digest",
+   "label": "Plan Digest",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "plan_until",
+   "label": "Plan Until",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "assistance",
+   "label": "Assistance",
+   "fieldtype": "Select",
+   "options": "\nUnavailable\nDeclined\nFailed",
+   "read_only": 1
+  },
+  {
+   "fieldname": "agent",
+   "label": "Agent",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mapping",
+   "label": "Mapping",
+   "fieldtype": "Link",
+   "options": "Vobiz User Mapping",
+   "read_only": 1
+  },
+  {
+   "fieldname": "call_log",
+   "label": "Call Log",
+   "fieldtype": "Link",
+   "options": "Vobiz Call Log",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reservation_id",
+   "label": "Reservation Id",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "endpoint",
+   "label": "Endpoint",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "hold_until",
+   "label": "Hold Until",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reviewer",
+   "label": "Reviewer",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "issue",
+   "label": "Issue",
+   "fieldtype": "Link",
+   "options": "Issue",
+   "read_only": 1
+  },
+  {
+   "fieldname": "callback_task",
+   "label": "Callback Task",
+   "fieldtype": "Link",
+   "options": "ToDo",
+   "read_only": 1
+  },
+  {
+   "fieldname": "preferred_at",
+   "label": "Preferred At",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_encounter",
+   "label": "Source Encounter",
+   "fieldtype": "Link",
+   "options": "Patient Encounter",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_digest",
+   "label": "Source Digest",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "preview_id",
+   "label": "Preview Id",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "preview_digest",
+   "label": "Preview Digest",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "preview_until",
+   "label": "Preview Until",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "confirmation_key",
+   "label": "Confirmation Key",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "customer_address",
+   "label": "Customer Address",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "draft_encounter",
+   "label": "Draft Encounter",
+   "fieldtype": "Link",
+   "options": "Patient Encounter",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "review_task",
+   "label": "Review Task",
+   "fieldtype": "Link",
+   "options": "ToDo",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_status",
+   "label": "Review Status",
+   "fieldtype": "Select",
+   "options": "\nPending\nReviewed\nRejected\nCallback",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reviewed_at",
+   "label": "Reviewed At",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reviewed_by",
+   "label": "Reviewed By",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  }
+ ],
+ "permissions": [],
+ "autoname": "hash",
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}
