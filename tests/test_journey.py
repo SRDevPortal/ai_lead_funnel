@@ -516,6 +516,77 @@ class JourneyTest(unittest.TestCase):
         body.update(changes)
         return self.api.handle(body, self.cfg)
 
+    def test_multi_did_blocks_wrong_trunk_direction_and_route_rebinding(self):
+        self.enable_flow()
+        first, second = "+15550103001", "+15550103002"
+        self.cfg.phone_routes = [
+            Row(direction="Inbound", did=first, trunk="ST_in", pipeline="Test"),
+            Row(direction="Outbound", did=first, trunk="ST_1", pipeline="Test"),
+            Row(direction="Outbound", did=second, trunk="ST_2", pipeline="Test"),
+        ]
+        self.assertFalse(policy.in_cohort(self.cfg, second))
+        a = self.next_attempt()
+        self.assertIsNone(a.did)
+        for data in [dict(from_number=first, trunk="ST_in"), dict(from_number=second, trunk="ST_1"),
+                     dict(from_number=first), dict(from_number=second, trunk="ST_2", did=first)]:
+            self.assertEqual(self.permit(a, **data), self.api.DENIED)
+        self.assertFalse(a.call_id)
+        self.assertEqual(self.permit(a, from_number=second, trunk="ST_2")["status"], "ok")
+        self.assertEqual((a.did, a.trunk), (second, "ST_2"))
+        self.assertEqual(self.permit(a, from_number=first, trunk="ST_1"), self.api.DENIED)
+        self.assertEqual(self.event("answered", a, did=first, trunk="ST_1", direction="outbound"),
+                         self.api.DENIED)
+        route = dict(did=second, trunk="ST_2", direction="outbound")
+        self.assertEqual(self.event("answered", a, "answered-right", **route), self.api.OK)
+        self.cfg.browser_transfer_enabled = 1
+        self.agents.reserve.return_value = {"status": "unavailable"}
+        self.assertEqual(self.event("reserve", a, did=second, trunk="ST_2", direction="inbound"),
+                         self.api.DENIED)
+        self.agents.reserve.assert_not_called()
+        hashes = [policy.fingerprint(f"sip:user-{i}@pbx.test") for i in range(250)]
+        self.assertEqual(self.event("reserve", a, "reserve-right", **route, allowed_endpoint_hashes=hashes),
+                         {"status": "unavailable"})
+        self.assertEqual(self.agents.reserve.call_args.kwargs["allowed"], set(hashes))
+        self.cfg.phone_routes.pop()
+        self.assertEqual(self.event("transferring", a, **route), self.api.DENIED)
+        self.agents.transfer_event.assert_not_called()
+
+    def test_replayed_sales_grant_cannot_trigger_second_refer(self):
+        self.enable_flow()
+        a = self.next_attempt()
+        self.assertEqual(self.permit(a)["status"], "ok")
+        self.assertEqual(self.event("answered", a), self.api.OK)
+        self.cfg.browser_transfer_enabled = 1
+        self.agents.transfer_event.return_value = True
+        self.assertEqual(self.event("transferring", a, reservation_id="res"), self.api.OK)
+        self.assertEqual(self.event("transferring", a, reservation_id="res"), self.api.DENIED)
+        self.agents.transfer_event.assert_called_once()
+
+    def test_multi_did_cannot_redirect_queued_callback(self):
+        self.enable_flow()
+        self.cfg.phone_routes = [Row(direction="Outbound", did="+15550103002", trunk="ST_out", pipeline="Test")]
+        a = self.next_attempt()
+        self.cfg.phone_routes[0].trunk = "new"
+        self.assertEqual(self.permit(a, from_number="+15550103002", trunk="new"), self.api.DENIED)
+        self.assertFalse(a.call_id)
+
+    def test_multi_did_routes_inbound_attempt_without_default_number(self):
+        self.enable_flow()
+        self.cfg.business_did = None
+        self.cfg.phone_routes = [Row(direction="Inbound", did="+15550103012", trunk="ST_in", pipeline="Test")]
+        payload = dict(type="inbound", number=self.lead.mobile_no, did="+15550103012", trunk="ST_in",
+                       call_id="incoming-3")
+        for wrong in (dict(trunk="ST_2"), dict(did="+15550103011"), dict(trunk=None)):
+            self.assertEqual(self.api.handle({**payload, **wrong}, self.cfg), self.api.DENIED)
+        result = self.api.handle(payload, self.cfg)
+        self.assertEqual(result["status"], "ok")
+        a = self.db.get_doc(self.core.ATTEMPT, result["attempt_id"])
+        self.assertEqual((a.did, a.trunk), (payload["did"], payload["trunk"]))
+        self.assertEqual(self.event("answered", a), self.api.DENIED)
+        self.assertEqual(self.event("answered", a, "second", did=a.did, trunk=a.trunk, direction="inbound"),
+                         self.api.OK)
+        self.assertEqual(self.api.handle(payload, self.cfg), self.api.DENIED)
+
     def test_workflow_receipt_then_verified_call(self):
         self.enable_flow()
         a = self.next_attempt()

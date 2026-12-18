@@ -93,7 +93,7 @@ GROUPS = {
     "ai_sales": SALES + " AND COALESCE(f.previous_agent,'')=''",
     "human_sales": SALES + " AND COALESCE(f.previous_agent,'')<>''",
     "attention": """(f.state IN ('Hold','Unknown','Review') OR ca.transfer_status='Unknown'
-                      OR r.ownership_status='Review needed'
+                      OR r.ownership_status IN ('Review needed','Awaiting connection')
                       OR (ca.transfer_status='Transferred' AND ca.status NOT IN ('Ended','Technical','Cancelled')
                           AND r.status='Released'))""",
     **{f"level-{level}": f"f.level={level}" for level in range(1, 6)},
@@ -184,8 +184,10 @@ def snapshot(filters=None, group="all", page=0):
     revision = "AND a.voice_revision=%(voice_revision)s" if "voice_revision" in params else ""
     calls = frappe.db.sql(f"""
         SELECT COUNT(*) AS attempted, COUNT(a.answered_at) AS answered,
-            COUNT(IF(a.transfer_status='Transferred',1,NULL)) AS transferred
+            COUNT(IF(a.transfer_status='Transferred',1,NULL)) AS transferred,
+            COUNT(IF(a.transfer_status='Transferred' AND r.ownership_status='Assigned',1,NULL)) AS assigned
         FROM `tabAI Lead Funnel` f JOIN `tabAI Lead Attempt` a ON a.funnel=f.name
+        LEFT JOIN `tabAI Agent Reservation` r ON r.name=a.reservation AND r.attempt=a.name
         WHERE {where} AND a.counted=1 {revision}
     """, params, as_dict=True)[0]
     sales = _revenue(where, params)
@@ -243,8 +245,8 @@ def resolve_handoff(name, attempt, outcome, evidence):
     core.audit("Handoff verified", "Done", f.name, a.name, error=outcome+" / "+evidence.strip())
     if outcome == "human_completed":
         core.put(a, transfer_status="Transferred")
-        core.put(f, previous_agent=res.agent)
-        # Preserve the actual CRM disposition if it has already been saved.
+        # A manually reconciled end alone cannot establish who answered.
+        # Only the verified assignment path may promote the previous agent.
         agents.reconcile(res.name)
         a.reload()
         if a.status != "Ended":

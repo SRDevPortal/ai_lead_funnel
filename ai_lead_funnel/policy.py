@@ -59,7 +59,8 @@ def is_number(value):
 
 
 def in_cohort(settings, number):
-    if not is_number(number) or number==settings.business_did:
+    if (not is_number(number) or number==settings.business_did
+            or any(r.get("did") == number for r in getattr(settings, "phone_routes", None) or [])):
         return False
     return not settings.pilot_only or number in entries(settings.pilot_numbers)
 

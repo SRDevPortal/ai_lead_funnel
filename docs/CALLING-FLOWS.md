@@ -8,7 +8,7 @@ The app sends webhook requests to the published company workflow. It does not pl
 
 ## 1. Configure Frappe
 
-Open **AI Funnel Settings** as a System Manager. Keep Emergency pause and the pilot restriction enabled during setup. Set the company key to the exact Livkit tenant slug. Configure a dedicated business DID, sales pipelines, intake channels, callback permission and service accounts. These are deployment choices. Do not embed them in a prompt.
+Open **AI Funnel Settings** as a System Manager. Keep Emergency pause and the pilot restriction enabled during setup. Set the company key to the exact Livkit tenant slug. Configure the business numbers, sales pipelines, intake channels, callback permission and service accounts. These are deployment choices. Do not embed them in a prompt.
 
 | Setting | Purpose |
 | --- | --- |
@@ -22,6 +22,19 @@ Open **AI Funnel Settings** as a System Manager. Keep Emergency pause and the pi
 | Browser transfer | Keep disabled until the carrier test passes. The reservation must outlast ringing. |
 
 Use separate credentials for the three purposes. Rotate them with the paths paused and drained. **Check readiness** validates saved configuration without contacting Livkit or Vobiz. Failed authentication pauses delivery. Rate limits and definite pre-send failures receive bounded retries. A timeout after submission is uncertain and must not trigger a second dial.
+
+### Multiple business numbers
+
+After backing up and draining calls, migrate the Frappe site and restart its workers with the matching Livkit release. Installation keeps existing settings. A System Manager can configure **Approved phone routes** on the settings form. A blank table retains the single-number route. Once populated, the table is the complete list of allowed routes for this Livkit company. Changing it never redirects an already authorized attempt.
+
+| Direction | Business DID | LiveKit trunk ID | Sales pipeline | Sales pool |
+| --- | --- | --- | --- | --- |
+| Inbound | +12025550124 | ST_in_example | Kidney | Default pool if blank |
+| Inbound | +12025550125 | ST_in_example | Liver | Liver team |
+| Outbound | +12025550124 | ST_out_example | Kidney | Default pool if blank |
+| Outbound | +12025550125 | ST_out_example | Liver | Liver team |
+
+Use actual LiveKit trunk IDs from Telephony. One inbound DID and trunk pair identifies one new-lead pipeline. Inbound rows also accept patient calls when care is enabled. The patient's department determines the care team independently of the new-lead pipeline. A sales-only site with approved routes can return a new enquiry after a negative patient lookup, without clinical access. Existing or uncertain patient matches remain excluded. Outbound rows can share a pipeline. Configure each eligible outbound choice in the live Calling Flow and include its exact trunk at Before Dial.
 
 ## 2. Start the workflow
 
@@ -62,12 +75,13 @@ The trusted dispatcher sends a POST to /api/method/ai_lead_funnel.api.flow_prefl
   "lead_id": "example-lead",
   "call_id": "call_11111111111111111111111111111111",
   "from_number": "+12025550124",
+  "trunk": "ST_out_example",
   "number": "+12025550123",
   "sr_lead_pipeline": "Kidney"
 }
 ~~~
 
-The execution_id is optional when the original HTTP reply is still pending. Alternatively sign this payload as an event with type preflight and a unique event_id. Frappe verifies current permission, identity, invoice, state, pipeline, route, day and window. Each attempt expires for dial authorization five minutes after it starts. Recheck permission every time, even for the same request.
+Map `from_number` to `context.call.from_number` and `trunk` to `context.call.trunk_id`. A matching `did` can also identify the business number. For a routes table, Frappe requires the exact DID, trunk and pipeline at this step. It binds them once to the attempt. The execution_id is optional when the original HTTP reply is still pending. Alternatively sign this payload as an event with type preflight and a unique event_id. Frappe verifies current permission, identity, invoice, state, pipeline, route, day and window. Each attempt expires for dial authorization five minutes after it starts. Recheck permission every time, even for the same request.
 
 Proceed only when the Frappe response has HTTP 200 and message.status equals ok and message.call_id, attempt_id, lead_id and sr_lead_pipeline match the request. Use the returned call_summary as data for this call. On any other result stop and report the pre-dial outcome. A reply received after cancellation cannot start another call. Once authorized, verify later cancellations with the carrier. The published workflow API has no general cancellation endpoint in the inspected release.
 
@@ -94,6 +108,10 @@ Each event carries company, type and a unique event_id. For a sales call also in
 Use reliable event delivery. A queued webhook is not an attempt. The lead advances once for a confirmed dial outcome and at most once per local date. The first attempt can occur on receipt. Follow-ups use the configured window, promised callback priority and oldest due order. Stop for a sale, a linked invoice, junk, opt-out or human review. Never create level six.
 
 ## 5. Transfer, ownership and patient routing
+
+The signed `inbound` event includes `did` and `trunk`. With Approved phone routes, signed sales events `answered`, `reserve` and `transferring` include the bound `did`, `trunk` and lowercase `direction` (`inbound` or `outbound`). All care events carry the same inbound DID, trunk, room, SIP call and number. For both `reserve` and `care_reserve`, Livkit sends `allowed_endpoint_hashes` containing 1 to 250 lowercase SHA-256 hex digests of exact UTF-8 browser SIP URIs for the selected route. Frappe filters the eligible pool before taking browser locks, then checks the locked mapping again. This keeps other teams and shared browser logins out of the reservation. The matching response carries `pipeline`, `endpoint`, `reservation_id` and `ring_seconds`. The new routing table requires the endpoint hashes. Older single-number callers can omit them while upgrading.
+
+The Browser Softphone currently checks that the incoming browser leg presents the business DID as caller ID. Confirm that behavior on each carrier route. If the carrier presents the customer's number instead, the browser rejects the call. A carrier acknowledgement alone never creates a human answer. A patient handoff without a matching SDK answer waits for local reconciliation and moves to Unknown if evidence remains missing. An ambiguous result must be reconciled before any new transfer.
 
 A CRM Lead requires an exact, nonblank match between sr_lead_pipeline and the Vobiz User Mapping pipeline. The previous agent is preferred only while eligible. Reservation and ringing preserve the owner. A successful transfer notice must also match an authenticated browser answer or independently verified provider evidence for the same reserved user, call and endpoint. The app rechecks lead eligibility and updates lead_owner through the assignment service. A late browser event may take one repair cycle. Failed ownership updates appear under Needs attention.
 

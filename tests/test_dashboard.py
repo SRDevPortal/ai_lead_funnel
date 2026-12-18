@@ -80,10 +80,18 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(data["totals"]["human_sales"], 1)
         self.assertEqual(data["totals"]["junk"], 1)
         self.assertEqual(data["totals"]["level-5"], 1)
-        self.assertEqual(data["calls"], {"answered": 1, "attempted": 2, "transferred": 1})
+        self.assertEqual(data["calls"], {"answered": 1, "attempted": 2, "transferred": 1, "assigned": 0})
         self.assertEqual([(r.currency, r.total) for r in data["revenue"]], [("INR", 150), ("USD", 30)])
         self.invoice_rule.assert_called_once_with("Sales Invoice")
         self.assertTrue(all("number" not in r and "summary" not in r for r in data["rows"]))
+
+    def test_carrier_report_without_answer_does_not_count_a_human(self):
+        self.db.execute("UPDATE `tabAI Agent Reservation` SET ownership_status='Awaiting connection'")
+        result = self.app.snapshot(group="attention")
+        self.assertIn("A", [r.name for r in result["rows"]])
+        self.assertEqual(result["calls"]["assigned"], 0)
+        self.db.execute("UPDATE `tabAI Agent Reservation` SET ownership_status='Assigned'")
+        self.assertEqual(self.app.snapshot()["calls"]["assigned"], 1)
 
     def test_filter_and_drilldown_preserve_scope(self):
         result = self.app.snapshot({"previous_agent": "u", "voice_revision": "2",

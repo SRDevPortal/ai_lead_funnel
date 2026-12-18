@@ -1,0 +1,67 @@
+{
+ "doctype": "DocType",
+ "module": "AI Lead Funnel",
+ "name": "AI Funnel Route",
+ "engine": "InnoDB",
+ "creation": "2026-12-18 19:52:48.524164",
+ "modified": "2026-12-18 19:52:48.524164",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1,
+ "permissions": [],
+ "fields": [
+  {
+   "fieldname": "direction",
+   "label": "Direction",
+   "fieldtype": "Select",
+   "columns": 2,
+   "in_list_view": 1,
+   "reqd": 1,
+   "options": "Inbound\nOutbound"
+  },
+  {
+   "fieldname": "did",
+   "label": "Business DID",
+   "fieldtype": "Data",
+   "columns": 2,
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "trunk",
+   "label": "LiveKit trunk ID",
+   "fieldtype": "Data",
+   "columns": 2,
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "pipeline",
+   "label": "Sales pipeline",
+   "fieldtype": "Link",
+   "columns": 2,
+   "in_list_view": 1,
+   "reqd": 1,
+   "options": "SR Lead Pipeline"
+  },
+  {
+   "fieldname": "assignment_rule",
+   "label": "Sales pool",
+   "fieldtype": "Link",
+   "columns": 2,
+   "in_list_view": 1,
+   "options": "New Assignement System Rule"
+  }
+ ],
+ "field_order": [
+  "direction",
+  "did",
+  "trunk",
+  "pipeline",
+  "assignment_rule"
+ ]
+}

@@ -5,7 +5,7 @@ import time
 from datetime import timedelta
 import frappe
 from frappe.utils import now_datetime, get_datetime
-from . import policy, agents, core, flow_binding
+from . import policy, agents, core, flow_binding, phone_routes
 
 DENIED={"status":"blocked"}
 OK={"status":"ok"}
@@ -24,7 +24,7 @@ def validate_preflight(f,a,s):
     if (a.get("cancel_requested") or not flow_binding.matches(a, s)
             or (flow_binding.is_flow(a) and (not a.sr_lead_pipeline
                 or not s.get("flow_guard_confirmed") or lead.get("sr_lead_pipeline") != a.sr_lead_pipeline
-                or core.number_for(lead) != a.number or a.did != s.business_did))
+                or core.number_for(lead) != a.number or (not phone_routes.rows(s) and a.did != s.business_did)))
             or lead.get("sr_lead_pipeline") not in policy.entries(s.pipelines)
             or lead.get("sr_dedupe_stage") in ("Pending","Processing","Waiting for Metadata","Failed")
             or not core.available(f,lead) or not whatsapp.ready(f)):
@@ -33,7 +33,7 @@ def validate_preflight(f,a,s):
     return policy.allowed_now(now,s,f.last_attempt,get_datetime(promise) if promise else f.callback_at)
 
 
-def make_attempt(f, s, number, direction="Outbound", call_id=None):
+def make_attempt(f, s, number, direction="Outbound", call_id=None, *, did=None, trunk=None):
     now=now_datetime()
     key=policy.fingerprint(number,now.date())
     if frappe.db.exists(core.ATTEMPT,{"day_key":key}):
@@ -41,12 +41,17 @@ def make_attempt(f, s, number, direction="Outbound", call_id=None):
     if f.last_attempt and get_datetime(f.last_attempt).date()>=now.date():
         return
     lead=frappe.get_doc("CRM Lead", f.lead, for_update=True)
+    # A Calling Flow can choose among several outbound DIDs for the same pipeline.
+    # Keep the DID empty until the trusted dispatcher binds one at Before Dial.
+    if not phone_routes.rows(s):
+        did = did or s.business_did
     a=frappe.get_doc(dict(doctype=core.ATTEMPT,funnel=f.name,lead=f.lead,
         delivery_mode=flow_binding.route(s) if direction=="Outbound" else "Inbound",
         sr_lead_pipeline=lead.get("sr_lead_pipeline"),
-        route_key=flow_binding.route_key(s) if direction=="Outbound" else None,
+        route_key=flow_binding.route_key(s, lead.get("sr_lead_pipeline")) if direction=="Outbound" else None,
         direction=direction,day_key=key,date_started=now.date(),started_at=now,
-        call_id=call_id or "",level=f.attempt_count+1,number=number,did=s.business_did,
+        call_id=call_id or "",level=f.attempt_count+1,number=number,did=did,trunk=trunk,
+        external_call_key=policy.fingerprint(s.company,call_id) if call_id else None,
         status="Claimed" if direction=="Outbound" else "Queued")).insert(ignore_permissions=True)
     core.put(f,state="Dispatching",current_attempt=a.name,level=a.level,wa_due_at=None,
              next_attempt=None,callback_at=None)
@@ -54,23 +59,24 @@ def make_attempt(f, s, number, direction="Outbound", call_id=None):
     return a
 
 
-def create_phone_lead(number,s):
+def create_phone_lead(number,s,pipeline=None):
     from .install import authorized_creator
-    if not authorized_creator(s.inbound_user,s.inbound_pipeline):
+    pipeline = pipeline or s.inbound_pipeline
+    if not authorized_creator(s.inbound_user,pipeline):
         return None
     previous=frappe.session.user
     try:
         frappe.set_user(s.inbound_user)
-        return _insert_phone_lead(number,s)
+        return _insert_phone_lead(number,s,pipeline)
     finally:
         frappe.set_user(previous)
 
 
-def _insert_phone_lead(number,s):
+def _insert_phone_lead(number,s,pipeline):
     """Use CRM defaults plus both mandatory source dimensions for this site."""
     lead=frappe.new_doc("CRM Lead")
     lead.update(dict(first_name="Incoming enquiry",mobile_no=number,
-        sr_lead_pipeline=s.inbound_pipeline,sr_lead_platform=s.inbound_platform,lead_owner=None))
+        sr_lead_pipeline=pipeline,sr_lead_platform=s.inbound_platform,lead_owner=None))
     try:
         lead._set_defaults()
     except ImportError as exc:
@@ -92,8 +98,11 @@ def incoming(b,s):
     from vobiz_system_call.api.webrtc import _incoming_patient
     from vobiz_click_to_call.services.safety import get_blocked_reason
     number=b.get("number")
-    if (not core.live(s) or not s.inbound_pipeline or not policy.in_cohort(s,number)
-            or b.get("did")!=s.business_did or not b.get("call_id") or get_blocked_reason(number)):
+    pipeline = phone_routes.inbound_pipeline(s, b)
+    if (not core.live(s) or not pipeline or not policy.in_cohort(s,number)
+            or ("trunk" in b and not phone_routes.valid_trunk(b["trunk"]))
+            or not b.get("call_id") or get_blocked_reason(number)
+            or frappe.db.exists(core.ATTEMPT, {"external_call_key": policy.fingerprint(s.company,b["call_id"])})):
         return DENIED
     patient,ambiguous=_incoming_patient(number)
     if patient or ambiguous or not core.sales_allowed(s,number):
@@ -119,10 +128,12 @@ def incoming(b,s):
         return DENIED
     if genuine:
         lead=genuine[0]
+        if phone_routes.rows(s) and lead.get("sr_lead_pipeline") != pipeline:
+            return DENIED
     else:
         if not s.inbound_platform:
             return DENIED
-        lead=create_phone_lead(number,s)
+        lead=create_phone_lead(number,s,pipeline)
         if not lead:
             return DENIED
     f=core.enroll(lead.name,"Phone")
@@ -139,7 +150,7 @@ def incoming(b,s):
             core.put(f,state="Screening",current_attempt=None)
     if f.state in core.ACTIVE:
         return DENIED
-    a=make_attempt(f,s,number,"Inbound",b["call_id"])
+    a=make_attempt(f,s,number,"Inbound",b["call_id"],did=b["did"],trunk=b.get("trunk"))
     if not a:
         return DENIED
     if b.get("sip_id"):
@@ -153,7 +164,7 @@ def incoming(b,s):
 def _flow_permit(f, a, s, b):
     """Authorize only a matching queued call. Never infer permission from a webhook receipt."""
     if (b.get("lead_id") != f.lead or not b.get("call_id")
-            or b.get("number") != a.number or b.get("from_number") != a.did
+            or b.get("number") != a.number or not phone_routes.outbound_allowed(s, a, b)
             or b.get("sr_lead_pipeline") != a.sr_lead_pipeline
             or not validate_preflight(f, a, s)):
         return DENIED
@@ -162,7 +173,7 @@ def _flow_permit(f, a, s, b):
     except ValueError:
         return DENIED
     if not a.get("dial_authorized_at"):
-        identifiers["dial_authorized_at"] = now_datetime()
+        identifiers.update(dial_authorized_at=now_datetime(), did=b.get("from_number", b.get("did")), trunk=b.get("trunk"))
     if identifiers:
         # external_call_key has a unique database index across all attempts.
         core.put(a, **identifiers)
@@ -190,9 +201,9 @@ def flow_preflight(**kwargs):
         b=json.loads(raw)
     except (ValueError, UnicodeError):
         return DENIED
-    required={"company","lead_id","attempt_id","call_id","number","from_number","sr_lead_pipeline"}
+    required={"company","lead_id","attempt_id","call_id","number","sr_lead_pipeline"}
     if (not isinstance(b,dict) or b.get("company")!=s.company
-            or not required <= b.keys() <= required | {"execution_id"}
+            or not required <= b.keys() <= required | {"execution_id","from_number","did","trunk"}
             or not all(isinstance(v,str) and 0<len(v)<=140 for v in b.values())):
         return DENIED
     b["type"]="preflight"
@@ -280,6 +291,8 @@ def handle(b,s,flow_only=False):
         core.qualify(f.name,"junk",reason=b.get("reason") or "Unrelated enquiry",
                      evidence=b.get("evidence") or a.name)
         return OK
+    if kind in ("answered", "reserve", "transferring") and not phone_routes.sales_matches(s,a,b):
+        return DENIED
     if kind=="answered":
         if f.state not in ("Dispatching","Connected") or not core.live(s) or not core.available(f):
             return DENIED
@@ -288,7 +301,8 @@ def handle(b,s,flow_only=False):
             if revision and a.voice_revision and revision!=a.voice_revision:
                 return DENIED
             # The customer leg cannot identify the later browser leg.
-            core.put(a,status="Connected",answered_at=now_datetime(),sip_id=str(b.get("sip_id") or a.sip_id or "")[:140],
+            core.put(a,status="Connected",answered_at=now_datetime(),trunk=a.get("trunk") or b.get("trunk"),
+                     sip_id=str(b.get("sip_id") or a.sip_id or "")[:140],
                      voice_revision=revision or a.voice_revision)
             core.count(f,a)
             core.put(f,state="Connected",qualification="Workable")
@@ -310,7 +324,7 @@ def handle(b,s,flow_only=False):
             return DENIED
         if not s.browser_transfer_enabled:
             return {"status":"unavailable"}
-        return agents.reserve(f,a,s)
+        return agents.reserve(f,a,s,allowed=phone_routes.allowed_hashes(s,b))
     if kind=="provider_bound" and a.transfer_status in ("Transferring","Transferred","Unknown"):
         if b.get("reservation_id")!=a.reservation or not a.reservation:
             return DENIED
@@ -322,6 +336,8 @@ def handle(b,s,flow_only=False):
             return DENIED
         if f.state not in core.FINAL:
             state={"transfer_unknown":"Unknown","transferred":"Transferred"}.get(kind,"Connected")
+            if a.transfer_status == "Unknown":
+                state="Unknown"
             core.put(f,state=state)
             core.sync(f,kind)
         return OK
@@ -357,7 +373,7 @@ def event(**kwargs):
     headers=frappe.request.headers
     s=core.settings()
     secret=s.get_password("shared_secret",raise_exception=False) if s.shared_secret else None
-    if len(raw)>16384 or not policy.authenticated(secret,headers.get("X-Funnel-Timestamp"),
+    if len(raw)>32768 or not policy.authenticated(secret,headers.get("X-Funnel-Timestamp"),
             raw,headers.get("X-Funnel-Signature"),time.time()):
         frappe.throw("Unauthorized",frappe.PermissionError)
     b=json.loads(raw)
@@ -367,6 +383,8 @@ def event(**kwargs):
         value=b.get(key,"")
         if not isinstance(value,str) or len(value)>140 or (not value and key in ("type","event_id")):
             frappe.throw("Invalid event")
+    if len(raw)>16384 and b["type"] not in ("reserve", "care_reserve"):
+        return DENIED
     if b["type"].startswith("care_"):
         # Clinical responses never enter the ordinary sales event cache.
         from .care import process
@@ -381,7 +399,15 @@ def event(**kwargs):
         if existing:
             if existing.digest!=digest:
                 frappe.throw("Conflicting replay",frappe.PermissionError)
-            return json.loads(existing.response)
+            response = json.loads(existing.response)
+            # Delivery replay must not re-authorize a second carrier request.
+            # A repeated reservation can only return the original, still valid hold.
+            if b["type"]=="transferring":
+                return DENIED
+            if b["type"]=="reserve" and response.get("status")=="reserved":
+                current=handle(b,s)
+                return current if current==response else DENIED
+            return response
         reply=handle(b,s)
         if reply.get("status")=="retry":
             return reply

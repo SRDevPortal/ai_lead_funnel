@@ -117,7 +117,8 @@ frappe.pages["ai-funnel-dashboard"].on_page_load = function (wrapper) {
             metrics.append(tile.append(element("span", "text-muted", __(label)), element("strong", "", number(t[key]))));
         }
         const calls = element("section", "alf-panel").append(element("h4", "", __("Voice activity")));
-        for (const [key, label] of [["attempted", "Counted attempts"], ["answered", "Answered"], ["transferred", "Human transfers"]]) {
+        for (const [key, label] of [["attempted", "Counted attempts"], ["answered", "Customer answered"],
+                ["transferred", "Transfer reported"], ["assigned", "Human connected and assigned"]]) {
             calls.append(element("div", "alf-stat").append(element("span", "", __(label)), element("strong", "", number(c[key]))));
         }
         calls.append(element("small", "text-muted", __("Answer rate · {0}", [

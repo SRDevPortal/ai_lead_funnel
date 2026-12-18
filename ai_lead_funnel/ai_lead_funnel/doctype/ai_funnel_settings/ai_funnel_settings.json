@@ -4,7 +4,7 @@
  "name": "AI Funnel Settings",
  "engine": "InnoDB",
  "creation": "2026-12-16 10:00:00.000000",
- "modified": "2026-12-17 19:33:00.000000",
+ "modified": "2026-12-18 19:52:48.524164",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "actions": [],
@@ -29,6 +29,7 @@
   "inbound_pipeline",
   "inbound_platform",
   "inbound_user",
+  "phone_routes",
   "care_section",
   "care_enabled",
   "care_company",
@@ -152,12 +153,14 @@
   },
   {
    "fieldname": "business_did",
-   "label": "Approved business DID (E.164)",
+   "label": "Single business DID (E.164)",
+   "description": "Leave blank when using Approved phone routes.",
    "fieldtype": "Data"
   },
   {
    "fieldname": "inbound_pipeline",
-   "label": "Dedicated inbound CRM pipeline",
+   "label": "Single inbound CRM pipeline",
+   "description": "Leave blank when using Approved phone routes.",
    "fieldtype": "Link",
    "options": "SR Lead Pipeline"
   },
@@ -173,6 +176,13 @@
    "fieldtype": "Link",
    "options": "User",
    "description": "Use an enabled service account allowed to create CRM leads with mobile, pipeline and platform fields."
+  },
+  {
+   "fieldname": "phone_routes",
+   "label": "Approved phone routes",
+   "fieldtype": "Table",
+   "options": "AI Funnel Route",
+   "description": "For multiple numbers add one row per route, including your original number. Use the exact LiveKit trunk ID. Inbound rows also serve patient care when enabled. A blank sales pool uses the default."
   },
   {
    "fieldname": "care_section",
@@ -198,7 +208,8 @@
    "fieldname": "care_trunk",
    "label": "Approved inbound SIP trunk",
    "fieldtype": "Data",
-   "depends_on": "eval:doc.care_enabled"
+   "depends_on": "eval:doc.care_enabled",
+   "description": "For single-DID sites only. With Approved phone routes, patient care uses each listed inbound DID and trunk."
   },
   {
    "fieldname": "care_service_user",
@@ -276,7 +287,8 @@
   },
   {
    "fieldname": "browser_transfer_enabled",
-   "label": "Enable verified direct browser transfers",
+   "label": "Allow direct browser transfers",
+   "description": "Let Livkit reserve an available browser agent for the matching department. Lead ownership changes only after a confirmed human answer.",
    "fieldtype": "Check",
    "default": "0"
   },

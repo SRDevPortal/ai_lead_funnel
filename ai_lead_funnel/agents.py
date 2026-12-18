@@ -13,7 +13,8 @@ from datetime import timedelta
 
 import frappe
 
-from .policy import is_number
+from .policy import is_number, fingerprint
+from . import phone_routes
 
 RESERVATION = "AI Agent Reservation"
 ATTEMPT = "AI Lead Attempt"
@@ -22,6 +23,7 @@ RULE = "New Assignement System Rule"
 SIP = re.compile(r"sip:([A-Za-z0-9_.-]{1,100})@([A-Za-z0-9.-]+(?::[0-9]{1,5})?)")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 IN_FLIGHT = {"Transferring", "Unknown"}
+ANSWER_CONFLICT = "Conflicting browser answer"
 END_UNVERIFIED = "Browser end unverified. Check the carrier record."
 CDR_DELAY = timedelta(seconds=30)
 AWAITING = "Awaiting connection"
@@ -56,8 +58,11 @@ def preflight(settings):
     from vobiz_system_call.api import settings as vsc
 
     errors = []
-    if not settings.assignment_rule or not frappe.db.exists(RULE, settings.assignment_rule):
-        errors.append("Select a New Assignement System Rule for the browser agent pool.")
+    pools = {r.get("assignment_rule") or settings.assignment_rule for r in phone_routes.rows(settings)}
+    if not pools:
+        pools = {settings.assignment_rule}
+    if any(not rule or not frappe.db.exists(RULE, rule) for rule in pools):
+        errors.append("Select an assignment rule for each sales route or choose a default agent pool.")
     if not _timing_ok(settings):
         errors.append("Use 3–60 seconds for ringing and a longer reservation of 10–180 seconds.")
     if not _browser_ready(vsc.get_settings()):
@@ -71,18 +76,19 @@ def _pipeline(value):
     return isinstance(value, str) and bool(value.strip()) and value == value.strip()
 
 
-def _candidates(funnel, settings):
+def _candidates(funnel, settings, attempt):
     from new_assignement_system.engine.eligibility import get_candidate_agents
     from new_assignement_system.engine.service import evaluate_assignment_readiness, get_settings
 
     # Explicit pool, independent of automatic CRM assignment rules. The NAS
     # service applies team, session, shift, role, pipeline and capacity checks.
-    rule = frappe.get_doc(RULE, settings.assignment_rule)
+    rule = frappe.get_doc(RULE, phone_routes.pool(settings, attempt))
     lead = frappe.get_doc("CRM Lead", funnel.lead, for_update=True).as_dict()
     pipeline = lead.get("sr_lead_pipeline")
     # Phone leads can still be awaiting duplicate checks after the AI answers.
     # Do not offer a transfer that the CRM would be unable to assign.
-    if not _pipeline(pipeline) or not evaluate_assignment_readiness(lead, get_settings())[0]:
+    if (not _pipeline(pipeline) or (attempt.get("sr_lead_pipeline") and attempt.sr_lead_pipeline != pipeline)
+            or not evaluate_assignment_readiness(lead, get_settings())[0]):
         return [], pipeline
     if rule.get("pipeline") and pipeline not in re.split(r"\s*[,\n]\s*", rule.pipeline.strip()):
         return [], pipeline
@@ -96,19 +102,32 @@ def _candidates(funnel, settings):
     return users, pipeline
 
 
+def unique_browser(mapping):
+    """An endpoint shared by two enabled agent logins cannot identify the human."""
+    return bool(mapping.browser_softphone_username and not frappe.db.exists("Vobiz User Mapping", {
+        "browser_softphone_username": mapping.browser_softphone_username, "enabled": 1,
+        "name": ["!=", mapping.name],
+    }))
+
+
 def _endpoint(mapping, pipeline, cfg, patient=None):
     from vobiz_click_to_call.api.console import is_agent_console_online
     from vobiz_click_to_call.services.queue_sources import queue_includes
     from vobiz_click_to_call.services.safety import get_working_hours_block_reason
     from vobiz_system_call.api import lifecycle, settings as vsc
 
+    # The database filter may be case-insensitive. Check the locked row on
+    # both reservation and revalidation, including patient-specific routes.
+    if not _pipeline(pipeline) or mapping.get("pipeline") != pipeline:
+        return None
     if patient is not None:
         from vobiz_click_to_call.services.patient_routing import patient_matches_mapping
 
-        if not queue_includes(mapping.queue_source, "Patient") or not patient_matches_mapping(patient, mapping):
+        if (pipeline != patient.get("sr_medical_department")
+                or not queue_includes(mapping.queue_source, "Patient")
+                or not patient_matches_mapping(patient, mapping)):
             return None
-    elif (not queue_includes(mapping.queue_source, "CRM Lead")
-          or not _pipeline(pipeline) or mapping.get("pipeline") != pipeline):
+    elif not queue_includes(mapping.queue_source, "CRM Lead"):
         return None
     if (not mapping.enabled or not mapping.browser_softphone_enabled
             or not mapping.browser_softphone_username
@@ -119,7 +138,7 @@ def _endpoint(mapping, pipeline, cfg, patient=None):
     endpoint = vsc.get_profile_endpoint_uri(mapping.as_dict(), cfg)
     match = SIP.fullmatch(endpoint or "")
     if (match and match[1] == mapping.browser_softphone_username and re.search("[a-zA-Z]", match[1])
-            and match[2] == vsc.get_browser_softphone_registrar(cfg)):
+            and match[2] == vsc.get_browser_softphone_registrar(cfg) and unique_browser(mapping)):
         return endpoint
     return None
 
@@ -141,19 +160,23 @@ def _try_lock_mapping(lifecycle, user):
     return lifecycle.lock_mapping(user)
 
 
-def _available(users, pipeline, cfg, patient=None):
-    from vobiz_system_call.api import lifecycle
+def _available(users, pipeline, cfg, patient=None, *, allowed=None):
+    from vobiz_system_call.api import lifecycle, settings as vsc
 
-    if not users or (patient is None and not _pipeline(pipeline)):
+    if not users or not _pipeline(pipeline) or allowed == set():
         return
     # Filter busy mappings before locking. Recheck the authoritative mapping
     # under a NOWAIT lock shared with inbound calls and manual browser dials.
-    ready = set(frappe.get_all("Vobiz User Mapping", filters={
+    candidates = frappe.get_all("Vobiz User Mapping", filters={
         "user": ["in", users], "enabled": 1, "browser_softphone_enabled": 1,
         "availability_status": "Available", "accept_calls": 1,
         "current_call_log": ["is", "not set"],
-        **({"pipeline": pipeline} if patient is None else {}),
-    }, pluck="user", limit_page_length=0))
+        "pipeline": pipeline,
+    }, fields=["user", "browser_softphone_username", "browser_softphone_endpoint_uri"], limit_page_length=0)
+    # Skip unrelated browsers before taking locks. The locked row is checked
+    # again below to catch a changed login or route while selecting the agent.
+    ready = {row.user for row in candidates if allowed is None
+             or fingerprint(vsc.get_profile_endpoint_uri(row, cfg)) in allowed}
     for user in users:
         if user not in ready:
             continue
@@ -165,7 +188,7 @@ def _available(users, pipeline, cfg, patient=None):
                 or frappe.db.exists(RESERVATION, {"active_key": user})):
             continue
         endpoint = _endpoint(mapping, pipeline, cfg, patient)
-        if endpoint:
+        if endpoint and (allowed is None or fingerprint(endpoint) in allowed):
             lifecycle.assert_available(mapping)
             yield mapping, endpoint
 
@@ -276,21 +299,23 @@ def bind_provider(funnel, attempt, provider_uuid):
 def _still_reserved(res, funnel, attempt, settings, cfg):
     from vobiz_system_call.api import lifecycle
 
-    if (not settings.assignment_rule or not _timing_ok(settings) or attempt.get("ended_at")
+    if (not phone_routes.pool(settings, attempt) or not _timing_ok(settings) or attempt.get("ended_at")
             or frappe.utils.get_datetime(res.expires_at) <= frappe.utils.now_datetime()):
         return False
-    users, pipeline = _candidates(funnel, settings)
+    users, pipeline = _candidates(funnel, settings, attempt)
     if res.agent not in users or res.get("lead_pipeline") != pipeline or not _browser_ready(cfg):
         return False
     mapping, log = _leg(res)
     return (res.active_key == res.agent and mapping.current_call_log == res.call_log
+            and log.did_number == (attempt.get("did") or settings.get("business_did"))
+            and log.customer_number == attempt.number and log.agent_number == res.endpoint
             and mapping.availability_status == "Busy" and log.status not in lifecycle.TERMINAL
             and not lifecycle.context(log).get("browser_session_answered")
             and not lifecycle.has_browser_terminal_event(log)
             and _endpoint(mapping, pipeline, cfg) == res.endpoint)
 
 
-def reserve(funnel, attempt, settings):
+def reserve(funnel, attempt, settings, *, allowed=None):
     from . import core
 
     if (not _enabled(settings) or not _same_call(funnel, attempt) or attempt.get("ended_at")
@@ -298,8 +323,8 @@ def reserve(funnel, attempt, settings):
             or not core.recheck(funnel.name)):
         return {"status": "blocked"}
     did = attempt.get("did") or settings.get("business_did")
-    if (not settings.assignment_rule or not _timing_ok(settings)
-            or not is_number(did) or not is_number(attempt.number)):
+    if (not phone_routes.pool(settings, attempt) or not _timing_ok(settings)
+            or allowed == set() or not is_number(did) or not is_number(attempt.number) or did == attempt.number):
         return {"status": "unavailable"}
 
     from vobiz_click_to_call.api.call import mark_mapping_busy
@@ -312,12 +337,13 @@ def reserve(funnel, attempt, settings):
     if res:
         if res.status != "Reserved":
             return {"status": "unavailable"}
-        if not _still_reserved(res, funnel, attempt, settings, cfg):
+        if ((allowed is not None and fingerprint(res.endpoint) not in allowed)
+                or not _still_reserved(res, funnel, attempt, settings, cfg)):
             _settle(res, attempt, "Expired")
             return {"status": "unavailable"}
     else:
-        users, pipeline = _candidates(funnel, settings)
-        selected = next(_available(users, pipeline, cfg), None)
+        users, pipeline = _candidates(funnel, settings, attempt)
+        selected = next(_available(users, pipeline, cfg, allowed=allowed), None)
         if not selected:
             return {"status": "unavailable"}
         mapping, endpoint = selected
@@ -333,7 +359,7 @@ def reserve(funnel, attempt, settings):
         mark_mapping_busy(mapping.name, log.name)
         _set(attempt, reservation=res.name, agent=res.agent, call_log=log.name, transfer_status="Reserved")
     return {"status": "reserved", "reservation_id": res.name, "endpoint": res.endpoint,
-            "ring_seconds": int(settings.ring_seconds)}
+            "pipeline": res.lead_pipeline, "ring_seconds": int(settings.ring_seconds)}
 
 
 def transfer_event(funnel, attempt, payload):
@@ -345,7 +371,7 @@ def transfer_event(funnel, attempt, payload):
             or payload["reservation_id"] != attempt.get("reservation")):
         return False
     res = _locked(funnel, attempt)
-    if not res:
+    if not res or res.get("release_reason") == ANSWER_CONFLICT:
         return False
     # A verified provider end can release the mapping while a delayed REFER
     # result is still unknown. Never reclaim or release it a second time.
@@ -381,6 +407,11 @@ def transfer_event(funnel, attempt, payload):
                                                "request_json": json.dumps(context)})
         return True
     if event == "transfer_failed" and res.status in IN_FLIGHT | {"Reserved"}:
+        _, log = _leg(res)
+        if lifecycle.context(log).get("browser_session_answered"):
+            _set(res, status="Unknown", expires_at=None, release_reason=ANSWER_CONFLICT)
+            _set(attempt, transfer_status="Unknown")
+            return True
         _settle(res, attempt, "Failed")
         return True
     if event == "transfer_unknown" and res.status == "Transferring":
@@ -428,6 +459,17 @@ def _provider_answer(attempt, res, log, context):
         return
 
 
+def browser_answered(mapping, log, context):
+    """Shared sales and care evidence. A terminal event or REFER alone is not an answer."""
+    from vobiz_system_call.api import lifecycle
+
+    return (context.get("browser_session_answered") is True
+            and context.get("browser_terminal_event") not in {"failed", "onCallFailed"}
+            and ((mapping.current_call_log == log.name and log.status not in lifecycle.TERMINAL
+                  and log.call_status in {"browser-audio-connected", "browser-ended-pending-provider"})
+                 or (log.status == "Completed" and not mapping.current_call_log)))
+
+
 def _confirm_owner(funnel, attempt, res, mapping, log):
     """Called under the reservation/mapping/log locks in either event order."""
     from . import core
@@ -451,7 +493,7 @@ def _confirm_owner(funnel, attempt, res, mapping, log):
             or mapping.get("pipeline") != pipeline or not data.get("ai_funnel_refer_at")
             or (mapping.current_call_log != log.name and
                 (mapping.current_call_log or log.status not in lifecycle.TERMINAL))
-            or log.agent_number != res.endpoint or log.customer_number != attempt.number
+            or not unique_browser(mapping) or log.agent_number != res.endpoint or log.customer_number != attempt.number
             or not is_number(did) or log.did_number != did
             or vsc.get_profile_endpoint_uri(mapping.as_dict(), vsc.get_settings()) != res.endpoint):
         _ownership_review(res, "Verify lead pipeline, mapped agent and browser route.")
@@ -459,11 +501,7 @@ def _confirm_owner(funnel, attempt, res, mapping, log):
     # The incoming SDK marks request_json on an authenticated onCallAnswered.
     # A generic Connected status, the customer answer, a UUID or a disposition
     # alone cannot identify the human who answered.
-    browser = (data.get("browser_session_answered") is True
-               and data.get("browser_terminal_event") not in {"failed", "onCallFailed"}
-               and ((mapping.current_call_log == log.name and log.status not in lifecycle.TERMINAL
-                     and log.call_status in {"browser-audio-connected", "browser-ended-pending-provider"})
-                    or (log.status == "Completed" and not mapping.current_call_log)))
+    browser = browser_answered(mapping, log, data)
     if not browser and not _provider_answer(attempt, res, log, data):
         if log.get("cdr_sync_status") == "Synced" or (res.status == "Released" and not attempt.provider_uuid):
             _ownership_review(res, "No verified answer for this agent and browser call.")
@@ -741,7 +779,7 @@ def reconcile(reservation):
         _settle(res, attempt, "Released")
     if res.status != "Released" or attempt.transfer_status != "Transferred":
         return
-    if res.get("ownership_status") in {AWAITING, "Skipped", REVIEW}:
+    if res.get("ownership_status") != "Assigned":
         # Leave unresolved handoffs visible for staff. Do not infer an answer
         # from a disposition or promote an unverified previous agent.
         return
@@ -783,7 +821,7 @@ def sweep():
                AND COALESCE(a.provider_uuid,'')<>'' AND l.call_uuid=a.provider_uuid
                AND l.status IN ('Completed','Failed','Busy','No Answer','Cancelled','Canceled'))
            OR (r.status='Released' AND a.transfer_status='Transferred'
-               AND COALESCE(r.ownership_status,'') IN ('', 'Assigned')
+               AND r.ownership_status='Assigned'
                AND f.current_attempt=a.name AND COALESCE(a.disposition, '')=''
                AND a.status NOT IN ('Ended','Cancelled','Technical')
                AND l.disposition_at IS NOT NULL AND l.disposition_by=r.agent

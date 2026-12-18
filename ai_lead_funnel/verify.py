@@ -55,7 +55,7 @@ def run():
         s.update(dict(enabled=1,paused=0,shadow_mode=0,company="synthetic",delivery_mode="Legacy coordinator",pilot_only=1,
             pilot_numbers="\n".join("+1202555017"+str(i) for i in range(1,8)),
             inbound_callback_permission=1,business_did="+12025550167",pipelines="ALF QA",
-            inbound_pipeline="ALF QA",browser_transfer_enabled=0))
+            inbound_pipeline="ALF QA",phone_routes=[],browser_transfer_enabled=0))
         with patch.object(frappe.db,"commit",side_effect=no_io),patch("requests.Session.request",side_effect=no_io), \
                 patch.object(frappe,"enqueue"),patch.object(core,"settings",return_value=s), \
                 patch.object(core,"now_datetime",return_value=first) as clock, \

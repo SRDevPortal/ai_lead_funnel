@@ -7,6 +7,7 @@ from collections.abc import Mapping
 import re
 
 from .policy import fingerprint
+from . import phone_routes
 
 FLOW = "Calling Flow"
 LEGACY = "Legacy coordinator"
@@ -18,11 +19,13 @@ def route(settings):
     return settings.get("delivery_mode") or LEGACY
 
 
-def route_key(settings):
+def route_key(settings, pipeline=None):
     mode = route(settings)
     if mode not in (FLOW, LEGACY):
         raise ValueError("Unknown outbound delivery route")
     target = settings.get("calling_flow_url" if mode == FLOW else "dgx_url") or ""
+    if phone_routes.rows(settings):
+        return fingerprint(mode, settings.company, target, pipeline, phone_routes.outbound_choices(settings, pipeline))
     return fingerprint(mode, settings.company, target, settings.business_did)
 
 
@@ -31,7 +34,10 @@ def matches(attempt, settings):
     if mode != route(settings):
         return False
     expected = attempt.get("route_key")
-    return expected == route_key(settings) if expected else mode == LEGACY
+    if phone_routes.rows(settings) and (mode != FLOW or not phone_routes.outbound_choices(
+            settings, attempt.get("sr_lead_pipeline"))):
+        return False
+    return expected == route_key(settings, attempt.get("sr_lead_pipeline")) if expected else mode == LEGACY
 
 
 def is_flow(attempt):

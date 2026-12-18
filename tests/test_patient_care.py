@@ -64,12 +64,14 @@ class CareTest(unittest.TestCase):
         self.frappe.utils = Row(now_datetime=lambda: self.now, now=lambda: self.now.isoformat(),
                                 get_datetime=lambda value: value, getdate=lambda value: value,
                                 get_time=lambda value: value, cint=lambda value: int(value or 0))
+        self.frappe.PermissionError = PermissionError
+        self.frappe.DoesNotExistError = LookupError
         self.frappe.throw.side_effect = PermissionError
         self.frappe.whitelist.side_effect = lambda **kwargs: lambda fn: fn
         self.safety.get_blocked_reason.return_value = ""
         self.safety.get_working_hours_block_reason.return_value = ""
         self.lifecycle, self.vsc = Mock(), Mock()
-        self.agent = Row(name="browser", user="agent", enabled=1, accept_calls=1,
+        self.agent = Row(name="browser", user="agent", enabled=1, accept_calls=1, pipeline="Kidney",
                          queue_source="Patient", browser_softphone_enabled=1, browser_softphone_username="agent",
                          availability_status="Available")
         self.lifecycle.TERMINAL = {"Cancelled", "Completed", "Failed"}
@@ -78,6 +80,7 @@ class CareTest(unittest.TestCase):
         self.lifecycle.lock_mapping.return_value = self.agent
         self.lifecycle.lock_call.side_effect = lambda name: (self.agent, self.docs["Vobiz Call Log", name])
         self.lifecycle.context.side_effect = lambda log: json.loads(log.request_json)
+        self.lifecycle.has_browser_terminal_event.side_effect = lambda log: bool(self.lifecycle.context(log).get("browser_terminal_event"))
         self.lifecycle.finish_locked.side_effect = self.finish
         self.vsc.get_settings.return_value = Row(enable_cdr_sync=True)
         self.vsc.CALL_DEVICE_BROWSER_SOFTPHONE = self.vsc.get_call_device.return_value = "Browser Softphone"
@@ -161,7 +164,7 @@ class CareTest(unittest.TestCase):
         if dt == "Version":
             return self.versions
         if dt == "Vobiz User Mapping":
-            return ["agent"]
+            return [self.agent[pluck] if pluck else self.agent]
         rows = [r for (key, _), r in self.docs.items() if key == dt]
         for key, value in (filters or {}).items():
             if not isinstance(value, list):
@@ -229,6 +232,18 @@ class CareTest(unittest.TestCase):
         self.assertFalse(self.care_identity.sales_allowed(self.config, self.route["number"]))
         self.assertTrue(self.care_identity.sales_allowed(self.config, "+15550102222"))
         self.assertEqual(self.event("route")["status"], "blocked")
+
+    def test_signed_sales_only_route_does_not_need_clinical_access(self):
+        self.config.update(care_enabled=0, care_reviewer=None, care_service_user=None,
+                           pipelines="Clinic", care_trunk=None, phone_routes=[
+                               Row(direction="Inbound", did=self.route["did"], trunk=self.route["trunk"],
+                                   pipeline="Clinic")])
+        self.assertEqual(self.event("route")["status"], "blocked")
+        self.assertEqual(self.event("route", number="+15550102222", trunk="other")["status"], "blocked")
+        self.assertEqual(self.event("route", number="+15550102222"),
+                         {"status": "ok", "audience": "new_enquiry"})
+        self.assertFalse(self.get_all("AI Care Session"))
+        self.frappe.set_user.assert_not_called()
 
     def test_crm_only_site_and_failed_patient_lookup(self):
         self.config.care_enabled = 0
@@ -435,6 +450,36 @@ class CareTest(unittest.TestCase):
         shipment.company = "Different"
         self.assertEqual(self.event("shipping")["status"], "review")
 
+    def test_patient_mapping_requires_exact_department_even_if_router_accepts(self):
+        self.config.browser_transfer_enabled = 1
+        self.begin()
+        for pipeline in (None, "", " ", "kidney", "Kidney ", "Other"):
+            with self.subTest(pipeline=pipeline):
+                self.agent.pipeline = pipeline
+                self.assertEqual(self.event("reserve", reason="person", refer_enabled=True),
+                                 {"status": "unavailable"})
+        self.assertFalse(self.get_all("Vobiz Call Log"))
+        self.lifecycle.assert_available.assert_not_called()
+
+    def test_patient_mapping_rechecked_before_transfer(self):
+        self.config.browser_transfer_enabled = 1
+        reserved = self.begin("person")
+        self.assertEqual(reserved["pipeline"], self.patient.sr_medical_department)
+        self.assertEqual(self.event("reserve", reason="person", refer_enabled=True), reserved)
+        self.agent.pipeline = "Other"
+        self.assertEqual(self.event("transferring", reservation_id=reserved["reservation_id"], confirmed=True),
+                         {"status": "unavailable"})
+        self.assertIsNone(self.agent.current_call_log)
+        self.assertFalse(self.get_all("CRM Lead"))
+
+    def test_removed_department_blocks_a_previously_valid_reservation(self):
+        self.config.browser_transfer_enabled = 1
+        reserved = self.begin("person")
+        del self.docs["Medical Department", "Kidney"]
+        self.assertEqual(self.event("transferring", reservation_id=reserved["reservation_id"], confirmed=True),
+                         {"status": "blocked"})
+        self.assertIsNone(self.agent.current_call_log)
+
     def test_verified_browser_reservation_requires_consent_then_unknown_never_retries(self):
         self.config.browser_transfer_enabled = 1
         reserved = self.begin("dosage")
@@ -449,6 +494,70 @@ class CareTest(unittest.TestCase):
         self.assertEqual(self.event("reserve", reason="dosage", refer_enabled=True)["status"], "blocked")
         self.assertTrue(self.agent.current_call_log)
         self.assertFalse(self.get_all("CRM Lead"))
+
+    def test_multi_did_patient_leg_bound_to_signed_trunk_did_and_browser(self):
+        self.config.update(browser_transfer_enabled=1, pipelines="test",
+                           phone_routes=[Row(direction="Inbound", did="+15550107890",
+                                             trunk="ST_in", pipeline="test")])
+        self.assertEqual(self.event("route")["status"], "blocked")
+        self.route.update(did="+15550107890", trunk="ST_in")
+        self.begin()
+        for allowed in (None, [], ["invalid"], [policy.fingerprint("sip:other@pbx.test")]):
+            self.assertEqual(self.event("reserve", reason="person", refer_enabled=True,
+                                        allowed_endpoint_hashes=allowed)["status"], "unavailable")
+        self.assertIsNone(self.agent.current_call_log)
+        reserved = self.event("reserve", reason="person", refer_enabled=True,
+                              allowed_endpoint_hashes=[policy.fingerprint("sip:agent@pbx.test")])
+        self.assertEqual(reserved["pipeline"], self.patient.sr_medical_department)
+        log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+        self.assertEqual(log.did_number, self.route["did"])
+        args = dict(reservation_id=reserved["reservation_id"], confirmed=True)
+        self.assertEqual(self.event("transferring", trunk="ST_other", **args)["status"], "blocked")
+        self.assertEqual(self.event("transferring", **args)["status"], "ok")
+        self.assertEqual(self.event("transferred", reservation_id=args["reservation_id"])["status"], "ok")
+        self.assertEqual(log.status, "Ringing")
+        self.assertFalse(log.answer_time)
+        session = self.docs["AI Care Session", self.care_id]
+        self.assertEqual(session.state, "Awaiting answer")
+        self.assertEqual(self.event("end", reason="transferred")["status"], "ok")
+        context = json.loads(log.request_json)
+        context["browser_session_answered"] = True
+        log.update(request_json=json.dumps(context), call_status="browser-audio-connected",
+                   modified=self.now + timedelta(seconds=3))
+        self.now += timedelta(seconds=40)
+        self.care_transfer.sweep()
+        self.assertEqual(session.state, "Transferred")
+        self.assertEqual(log.status, "Connected")
+        self.assertEqual(log.answer_time, log.modified)
+        self.assertFalse(self.get_all("CRM Lead"))
+
+    def test_care_other_browser_cannot_complete_the_handoff(self):
+        self.config.browser_transfer_enabled = 1
+        reserved = self.begin("person")
+        args = dict(reservation_id=reserved["reservation_id"])
+        self.assertEqual(self.event("transferring", confirmed=True, **args)["status"], "ok")
+        log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+        ctx = json.loads(log.request_json)
+        ctx["browser_session_answered"] = True
+        log.update(user="different", request_json=json.dumps(ctx), call_status="browser-audio-connected")
+        self.assertEqual(self.event("transferred", **args)["status"], "ok")
+        self.assertEqual(self.docs["AI Care Session", self.care_id].state, "Unknown")
+        self.assertEqual(log.status, "Ringing")
+        self.assertFalse(log.answer_time)
+
+    def test_care_acked_without_human_answer_requires_reconciliation(self):
+        self.config.browser_transfer_enabled = 1
+        reserved = self.begin("dosage")
+        args = dict(reservation_id=reserved["reservation_id"])
+        self.assertEqual(self.event("transferring", confirmed=True, **args)["status"], "ok")
+        self.assertEqual(self.event("transferred", **args)["status"], "ok")
+        self.now += timedelta(minutes=1)
+        self.care_transfer.sweep()
+        self.assertEqual(self.docs["AI Care Session", self.care_id].state, "Unknown")
+        log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+        self.assertEqual(log.status, "Ringing")
+        self.assertFalse(log.answer_time)
+        self.assertEqual(self.event("reserve", reason="person", refer_enabled=True)["status"], "blocked")
 
     def test_transfer_decline_releases_mapping_and_permits_approved_support(self):
         self.config.browser_transfer_enabled = 1

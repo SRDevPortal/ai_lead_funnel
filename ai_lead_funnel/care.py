@@ -7,7 +7,7 @@ import secrets
 import frappe
 
 from . import care_actions as actions, care_clinical as clinical, care_identity as identity
-from . import care_transfer as transfer, core, policy
+from . import care_transfer as transfer, core, policy, phone_routes
 from .care_transfer import SESSION, OK, BLOCKED
 
 REASONS = {"shipment", "dosage", "repeat", "person", "family", "change", "other", "safety", "identity"}
@@ -16,7 +16,7 @@ END_REASONS = {"ended", "blocked", "timeout", "transferred", "transfer_unknown"}
 ROUTE = {"company", "call_id", "sip_id", "number", "did", "room", "trunk", "type", "event_id"}
 FIELDS = {
     "care_route": (), "care_start": (), "care_end": ("reason",),
-    "care_reserve": ("reason", "refer_enabled"), "care_decline": ("reservation_id",),
+    "care_reserve": ("reason", "refer_enabled", "allowed_endpoint_hashes"), "care_decline": ("reservation_id",),
     "care_transferring": ("reservation_id", "confirmed"), "care_transfer_unknown": ("reservation_id",),
     "care_transferred": ("reservation_id",), "care_transfer_failed": ("reservation_id", "connected"),
     "care_task": ("reason", "callback_at"), "care_opt_out": ("confirmed",),
@@ -45,7 +45,7 @@ def readiness(settings):
     company, service, reviewer = settings.care_company, settings.care_service_user, settings.care_reviewer
     if not company or not frappe.db.exists("Company", company):
         errors.append("Select the ERP company for patient care.")
-    if not _id(settings.care_trunk) or not settings.inbound_pipeline:
+    if not phone_routes.inbound_pipelines(settings) or (not phone_routes.rows(settings) and not _id(settings.care_trunk)):
         errors.append("Select the dedicated inbound pipeline and exact patient care trunk.")
     if (not settings.care_hours or len(settings.care_hours) > 160
             or any(c in settings.care_hours for c in "<>")):
@@ -102,8 +102,7 @@ def _valid(b, s):
     if (kind not in FIELDS or not s.care_company or not s.company or b.get("company") != s.company
             or any(not _id(b.get(k)) for k in ROUTE)
             or not policy.is_number(b["number"]) or b["number"] == b["did"]
-            or not policy.is_number(b["did"]) or b["did"] != s.business_did
-            or b["trunk"] != s.care_trunk):
+            or not policy.is_number(b["did"]) or not phone_routes.care_allowed(s, b)):
         return False
     if kind not in FINAL_EVENTS and not (s.care_enabled and core.live(s) and policy.in_cohort(s, b["number"])):
         return False
@@ -157,7 +156,7 @@ def _session(b, s):
         binding += ":" + _patient_key(patient)
     session = frappe.get_doc(dict(
         doctype=SESSION, company=s.company, care_company=s.care_company, reviewer=s.care_reviewer,
-        patient=patient.name if patient else None, audience=audience, callback_number=b["number"],
+        patient=patient.name if patient else None, audience=audience, callback_number=b["number"], did=b["did"],
         route_key=route, call_key=call, binding=binding, state="Routed",
     )).insert(ignore_permissions=True, set_name=secrets.token_hex(24))
     return session, resolved
@@ -171,9 +170,10 @@ def _end(session, reason):
     state = session.state
     if state == "Transferring":
         state = "Unknown"
-    elif state not in ("Transferred", "Unknown"):
+    elif state not in ("Transferred", "Awaiting answer", "Unknown"):
         state = "Ended"
-    core.put(session, state=state, ended_at=frappe.utils.now_datetime(), hold_until=None,
+    core.put(session, state=state, ended_at=frappe.utils.now_datetime(),
+             hold_until=session.hold_until if state=="Awaiting answer" else None,
              disposition=session.disposition or reason, preview_until=None, plan_until=None,
              customer_address=session.customer_address if session.draft_encounter else None)
     return OK
@@ -272,6 +272,15 @@ def process(b, s):
     A repeated grant cannot revive an ended session or a stale prescription.
     The only durable replay data is the signed request digest and result code.
     """
+    if b.get("type") == "care_route" and not s.care_enabled:
+        # Livkit checks patient identity first, even on a sales-only installation.
+        # A positive, ambiguous or unavailable patient lookup never becomes a lead.
+        if (core.live(s) and set(b) == ROUTE and all(_id(b[k]) for k in ROUTE)
+                and s.company and b["company"] == s.company
+                and policy.in_cohort(s, b["number"]) and phone_routes.inbound_pipeline(s, b)
+                and phone_routes.care_allowed(s, b) and identity.sales_allowed(s, b["number"])):
+            return {"status": "ok", "audience": "new_enquiry"}
+        return BLOCKED
     if not _valid(b, s):
         return BLOCKED
     key = "care-" + policy.fingerprint(s.company, b["event_id"])

@@ -44,7 +44,7 @@ class HandoffTest(unittest.TestCase):
         self.frappe.db.get_value.side_effect = self.get_value
         self.frappe.db.set_value.side_effect = lambda dt, name, values, *args: self.docs[dt, name].update(
             {values: args[0]} if args else values)
-        self.frappe.get_all.return_value = list(self.users)
+        self.frappe.get_all.return_value = list(self.users.values())
         self.frappe.PermissionError = PermissionError
         self.frappe.throw.side_effect = PermissionError
         self.frappe.utils.now_datetime.side_effect = lambda: self.time
@@ -190,7 +190,7 @@ class HandoffTest(unittest.TestCase):
         self.attempt.sip_id = "original-dialog@voice.test"
         first = self.reserve()
         self.assertEqual(first, {"status": "reserved", "reservation_id": "RES",
-                                 "endpoint": "sip:agent-b@pbx.test", "ring_seconds": 15})
+                                 "endpoint": "sip:agent-b@pbx.test", "pipeline": "Clinic", "ring_seconds": 15})
         self.assertEqual(first, self.reserve())
         self.human.mark_mapping_busy.assert_called_once()
         _, log = self.lock_call(self.attempt.call_log)
@@ -202,10 +202,59 @@ class HandoffTest(unittest.TestCase):
         self.assertNotIn("conference", log.request_json)
         self.service.assign_lead.assert_not_called()
 
+    def test_route_scopes_candidates_before_claiming_available_agent(self):
+        import hashlib
+        self.attempt.update(direction="Inbound", did="+15550101121", trunk="ST_TEST",
+                            sr_lead_pipeline="Clinic")
+        self.config.update(assignment_rule=None, pipelines="Clinic",
+                           phone_routes=[dict(direction="Inbound", did=self.attempt.did, trunk="ST_TEST",
+                                              pipeline="Clinic", assignment_rule="POOL")])
+        allowed = {hashlib.sha256(b"sip:agent-a@pbx.test").hexdigest()}
+        self.assertEqual(self.agents.reserve(self.funnel, self.attempt, self.config, allowed=set())["status"],
+                         "unavailable")
+        self.human.mark_mapping_busy.assert_not_called()
+        r = self.agents.reserve(self.funnel, self.attempt, self.config, allowed=allowed)
+        self.assertEqual(r["endpoint"], "sip:agent-a@pbx.test")
+        self.lifecycle.lock_mapping.assert_called_once_with("agent-a", nowait=True)
+        self.assertEqual(self.lock_call(self.attempt.call_log)[1].did_number, self.attempt.did)
+        self.assertIsNone(self.users["agent-b"].current_call_log)
+        self.config.phone_routes[0]["trunk"] = "another"
+        self.assertFalse(self.event("transferring"))
+        self.assertIsNone(self.users["agent-a"].current_call_log)
+        self.service.assign_lead.assert_not_called()
+
+    def test_pipeline_change_between_answer_and_reservation_blocks_transfer(self):
+        self.attempt.sr_lead_pipeline = "New department"
+        self.assertEqual(self.reserve()["status"], "unavailable")
+        self.human.mark_mapping_busy.assert_not_called()
+
+    def test_answered_browser_cannot_be_released_by_failure_event(self):
+        self.reserve()
+        self.assertTrue(self.event("transferring"))
+        self.browser_answer()
+        self.assertTrue(self.event("transfer_failed"))
+        self.assertEqual(self.attempt.transfer_status, "Unknown")
+        self.assertEqual(self.users["agent-b"].current_call_log, self.attempt.call_log)
+        self.service.assign_lead.assert_not_called()
+
     def test_mapping_contention_falls_back_without_mobile_dial(self):
         self.lifecycle.lock_mapping.side_effect = [BlockingIOError(), self.users["agent-a"]]
         self.assertEqual(self.reserve()["endpoint"], "sip:agent-a@pbx.test")
         self.assertEqual(self.lifecycle.lock_mapping.call_count, 2)
+
+    def test_two_enabled_users_holding_same_sip_login_never_get_reserved(self):
+        self.frappe.db.exists.side_effect = lambda dt, _: dt in {"Vobiz User Mapping", self.rule.doctype}
+        self.assertEqual(self.reserve()["status"], "unavailable")
+        self.human.mark_mapping_busy.assert_not_called()
+
+    def test_other_browser_agent_does_not_receive_ownership(self):
+        self.reserve()
+        self.event("transferring")
+        log = self.browser_answer()
+        log.user = "agent-a"
+        with self.assertRaises(PermissionError):
+            self.event("transferred")
+        self.service.assign_lead.assert_not_called()
 
     def test_endpoint_must_be_a_sip_address(self):
         self.vsc.get_profile_endpoint_uri.side_effect = None

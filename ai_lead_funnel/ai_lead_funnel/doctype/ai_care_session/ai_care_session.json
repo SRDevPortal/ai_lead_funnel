@@ -4,7 +4,7 @@
  "name": "AI Care Session",
  "engine": "InnoDB",
  "creation": "2026-12-17 10:00:00.000000",
- "modified": "2026-12-17 10:00:00.000000",
+ "modified": "2026-12-18 19:52:48.524164",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "actions": [],
@@ -20,6 +20,7 @@
   "audience",
   "patient",
   "callback_number",
+  "did",
   "state",
   "started_at",
   "ended_at",
@@ -121,10 +122,16 @@
    "read_only": 1
   },
   {
+   "fieldname": "did",
+   "label": "Business DID",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
    "fieldname": "state",
    "label": "State",
    "fieldtype": "Select",
-   "options": "Routed\nConnected\nReserved\nTransferring\nTransferred\nUnknown\nEnded",
+   "options": "Routed\nConnected\nReserved\nTransferring\nAwaiting answer\nTransferred\nUnknown\nEnded",
    "read_only": 1,
    "reqd": 1
   },

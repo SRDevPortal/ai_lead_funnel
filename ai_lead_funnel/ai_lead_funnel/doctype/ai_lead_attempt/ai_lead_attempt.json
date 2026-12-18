@@ -4,7 +4,7 @@
  "name": "AI Lead Attempt",
  "engine": "InnoDB",
  "creation": "2026-12-16 10:00:00.000000",
- "modified": "2026-12-17 19:24:10.200000",
+ "modified": "2026-12-18 19:52:48.524164",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "actions": [],
@@ -23,6 +23,7 @@
   "date_started",
   "number",
   "did",
+  "trunk",
   "call_id",
   "flow_execution_id",
   "external_call_key",
@@ -123,6 +124,12 @@
    "fieldname": "did",
    "label": "Did",
    "fieldtype": "Data"
+  },
+  {
+   "fieldname": "trunk",
+   "label": "LiveKit trunk ID",
+   "fieldtype": "Data",
+   "read_only": 1
   },
   {
    "fieldname": "call_id",

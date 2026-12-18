@@ -3,8 +3,8 @@ import re
 from urllib.parse import urlparse
 import frappe
 from frappe.utils import now_datetime, get_system_timezone
-from .policy import entries, is_number, window
-from . import calling_flows, flow_binding
+from .policy import entries, in_cohort, is_number, window
+from . import calling_flows, flow_binding, phone_routes
 
 CRM_FIELDS = [
     ("enabled", "AI Funnel Enabled", "Check"),
@@ -147,7 +147,12 @@ def check(s):
     errors=[]
     if get_system_timezone() not in ("Asia/Calcutta","Asia/Kolkata"):
         errors.append("Use the India site timezone before enabling the funnel.")
-    if not (s.wa_channels or s.inbound_pipeline):
+    routes = phone_routes.rows(s)
+    inbound = phone_routes.inbound_pipelines(s)
+    errors.extend(phone_routes.issues(s))
+    if routes and flow_binding.route(s) != flow_binding.FLOW:
+        errors.append("Use Calling Flow delivery with Approved phone routes.")
+    if not (s.wa_channels or inbound):
         errors.append("Select dedicated WhatsApp channels or a dedicated inbound pipeline.")
     if s.get("care_enabled"):
         from .care import readiness as care_readiness
@@ -155,25 +160,25 @@ def check(s):
     if not s.shadow_mode:
         if s.pilot_only:
             numbers=entries(s.pilot_numbers)
-            if not numbers or s.business_did in numbers or not all(is_number(n) for n in numbers):
+            if not numbers or not all(in_cohort(s,n) for n in numbers):
                 errors.append("Provide authorised internal E.164 numbers for the pilot, excluding the business number.")
         errors.extend(delivery_checks(s))
         secret=s.shared_secret or ""
         if secret and not secret.strip("*"):
             secret=s.get_password("shared_secret",raise_exception=False) or ""
-        if len(secret.strip())<32 or secret!=secret.strip() or not is_number(s.business_did):
+        if len(secret.strip())<32 or secret!=secret.strip() or (not routes and not is_number(s.business_did)):
             errors.append("Set a signing secret of at least 32 characters and a valid business number.")
         if not s.live_tested or not s.routes_confirmed:
             errors.append("Verify calling permission, carrier capacity, dedicated routing and legacy queue exclusions.")
         if not re.fullmatch("[A-Za-z0-9_-]{1,64}",s.company or ""):
             errors.append("Provide a valid Livkit company key.")
-        if not entries(s.pipelines) or (s.inbound_pipeline and s.inbound_pipeline not in entries(s.pipelines)):
+        if not entries(s.pipelines) or not inbound <= entries(s.pipelines):
             errors.append("List the dedicated pipelines, including the inbound pipeline if selected.")
         if any(not frappe.db.exists("SR Lead Pipeline",p) for p in entries(s.pipelines)):
             errors.append("Use existing SR Lead Pipeline names.")
-        if s.inbound_pipeline and not (s.inbound_platform and frappe.db.exists("SR Lead Platform",s.inbound_platform)):
+        if inbound and not (s.inbound_platform and frappe.db.exists("SR Lead Platform",s.inbound_platform)):
             errors.append("Select the CRM platform for direct phone leads.")
-        if s.inbound_pipeline and not authorized_creator(s.inbound_user,s.inbound_pipeline):
+        if any(not authorized_creator(s.inbound_user, pipeline) for pipeline in inbound):
             errors.append("The CRM service account needs permission to create unassigned leads in this pipeline, including protected source fields. Check its team and pipeline access.")
         from . import agents,whatsapp
         if s.browser_transfer_enabled:

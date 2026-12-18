@@ -1,6 +1,6 @@
 [project]
 name = "ai_lead_funnel"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lead qualification, Livkit Calling Flows and verified browser handoffs for Frappe CRM"
 requires-python = ">=3.10"
 dependencies = []
