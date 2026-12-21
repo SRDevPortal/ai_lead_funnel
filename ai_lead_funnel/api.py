@@ -324,12 +324,19 @@ def handle(b,s,flow_only=False):
             return DENIED
         core.put(f,callback_at=requested)
         return OK
+    if kind in ("reserve", "transferring"):
+        from . import vobiz_transfer
+        if not vobiz_transfer.matches(s, b, a.direction == "Inbound"):
+            return {"status":"unavailable", "reason":"method_mismatch"}
+    if kind=="vobiz_execute":
+        return agents.execute_vobiz(f, a, s, b)
     if kind=="reserve":
         if not core.live(s) or not core.available(f):
             return DENIED
         if not s.browser_transfer_enabled:
             return {"status":"unavailable"}
-        return agents.reserve(f,a,s,allowed=phone_routes.allowed_hashes(s,b))
+        return agents.reserve(f,a,s,allowed=phone_routes.allowed_hashes(s,b),
+                              via_api=b.get("transfer_method") == vobiz_transfer.METHOD)
     if kind=="provider_bound" and a.transfer_status in ("Transferring","Transferred","Unknown"):
         if b.get("reservation_id")!=a.reservation or not a.reservation:
             return DENIED

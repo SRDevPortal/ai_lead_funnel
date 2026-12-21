@@ -1,4 +1,4 @@
-"""Reserve one eligible Vobiz browser agent. The voice coordinator controls the same-call REFER."""
+"""Reserve one eligible Vobiz browser agent. The published policy selects the carrier handoff."""
 import json
 import secrets
 from datetime import timedelta
@@ -68,6 +68,7 @@ def _valid(session, patient, settings):
 
 def _reserved(session, settings, pipeline):
     return dict(status="reserved", reservation_id=session.reservation_id, pipeline=pipeline,
+                **({"transfer_method": "vobiz_api"} if settings.get("inbound_transfer_method") == "Vobiz Transfer API" else {}),
                 endpoint=session.endpoint, ring_seconds=int(settings.ring_seconds))
 
 
@@ -97,6 +98,13 @@ def reserve(session, patient, settings, payload):
         return UNAVAILABLE
     users = [row["user"] for row in patient_route_mappings(patient)
              if row.get("user") and row["user"] not in ("Guest", "Administrator")]
+    info = None
+    if payload.get("transfer_method") == "vobiz_api":
+        from . import vobiz_client, vobiz_transfer
+        try:
+            info = vobiz_transfer.prepare(payload["sip_id"], session.callback_number, payload["did"])
+        except vobiz_client.Unavailable as exc:
+            return {"status": "unavailable", "reason": exc.reason}
     for mapping, endpoint in agents._available(users, pipeline, cfg, patient, allowed=allowed):
         if not _allowed(mapping, patient, settings):
             continue
@@ -104,12 +112,26 @@ def reserve(session, patient, settings, payload):
         # calls and sales reservations. No lead or CRM assignment is made.
         leg = frappe._dict(name=session.name, number=session.callback_number)
         log = agents._create_log(leg, mapping, endpoint, payload["did"], patient=patient)
+        if info:
+            vobiz_transfer.bind(log, mapping, info)
         mark_mapping_busy(mapping.name, log.name)
         core.put(session, state="Reserved", assistance="", agent=mapping.user, endpoint=endpoint,
                  mapping=mapping.name, call_log=log.name, reservation_id=secrets.token_hex(24),
                  hold_until=frappe.utils.now_datetime() + timedelta(seconds=int(settings.reservation_seconds)))
         return _reserved(session, settings, pipeline)
     return UNAVAILABLE
+
+
+def execute_vobiz(session, patient, settings, payload):
+    from . import vobiz_transfer
+
+    if (session.state != "Transferring" or not session.reservation_id
+            or payload.get("reservation_id") != session.reservation_id
+            or not vobiz_transfer.selected(settings) or payload.get("transfer_method") != vobiz_transfer.METHOD):
+        return BLOCKED
+    if not _valid(session, patient, settings):
+        return {"status": "transfer_failed", "reason": "reservation_expired"}
+    return vobiz_transfer.execute(settings, *_leg(session))
 
 
 def transfer(session, patient, settings, payload):

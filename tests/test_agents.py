@@ -373,6 +373,67 @@ class HandoffTest(unittest.TestCase):
         self.assertFalse(self.event("transferred"))
         self.service.assign_lead.assert_not_called()
 
+    def test_vobiz_api_inbound_sales_keeps_original_reservation_until_answer(self):
+        self.attempt.update(direction="Inbound", sip_id="11111111-1234-4321-9234-123456789001")
+        self.config.inbound_transfer_method = "Vobiz Transfer API"
+        self.config.get_password = lambda *args, **kwargs: "fixture-" * 5
+        self.frappe.local.site = "erp.example.test"
+        self.vsc.get_settings.return_value.webhook_base_url = "https://erp.example.test"
+        self.vsc.get_browser_softphone_registrar.return_value = "registrar.vobiz.ai"
+        self.vsc.get_profile_endpoint_uri.side_effect = lambda row, _: f"sip:{row.user}@registrar.vobiz.ai"
+        self.lead.lead_owner = "previous"
+        path = Path(ai_lead_funnel.__file__).with_name("vobiz_transfer.py")
+        spec = importlib.util.spec_from_file_location("ai_lead_funnel.vobiz_transfer", path)
+        transport = importlib.util.module_from_spec(spec)
+        with patch.object(ai_lead_funnel, "agents", self.agents, create=True), patch.object(
+                ai_lead_funnel, "vobiz_transfer", transport, create=True):
+            spec.loader.exec_module(transport)
+            with patch.object(transport.client, "resolve_inbound", return_value="11111111-1234-4321-9234-123456789002"), patch.object(
+                    transport.client, "confirm_inbound"), patch.object(
+                    transport.client, "transfer_caller", return_value=("transferred", "api_accepted")) as post:
+                result = self.agents.reserve(self.funnel, self.attempt, self.config, via_api=True)
+                self.assertEqual(result.get("transfer_method"), "vobiz_api", result)
+                request = dict(reservation_id=result["reservation_id"], transfer_method="vobiz_api")
+                execute = lambda: self.agents.execute_vobiz(self.funnel, self.attempt, self.config, request)
+                self.assertEqual(execute()["status"], "blocked")
+                self.assertTrue(self.event("transferring"))
+                with patch.dict(request, reservation_id="other"):
+                    self.assertEqual(execute()["status"], "blocked")
+                post.assert_not_called()
+                self.assertEqual(execute()["status"], "transferred")
+                self.assertNotEqual(execute()["status"], "transferred")
+                post.assert_called_once()
+                self.assertTrue(self.event("transferred"))
+                self.service.assign_lead.assert_not_called()
+                self.funnel.state = "Transferred"
+                self.browser_answer()
+                self.agents.reconcile("RES")
+                self.assertEqual(self.lead.lead_owner, self.attempt.agent)
+                self.service.assign_lead.assert_called_once()
+                mapping, log = self.lock_call(self.attempt.call_log)
+                res = self.docs[self.agents.RESERVATION, "RES"]
+                context = json.loads(log.request_json)
+                info = context["ai_vobiz"]
+                # No browser CDR UUID. Only the signed Dial action can end the hold.
+                info.update(dialed=True)
+                log.update(status="Completed", call_status="vobiz-browser-ended",
+                           request_json=json.dumps(context))
+                mapping.current_call_log = None
+                self.agents.reconcile("RES")
+                self.assertEqual(res.active_key, mapping.user)
+                info.update(ended=True)
+                log.request_json = json.dumps(context)
+                with patch.dict(self.attempt, sip_id="wrong"):
+                    self.agents.reconcile("RES")
+                    self.assertEqual(res.active_key, mapping.user)
+                mapping.current_call_log = "next-call"
+                self.agents.reconcile("RES")
+                self.assertIsNone(res.active_key)
+                self.assertEqual(res.status, "Released")
+                self.assertEqual(mapping.current_call_log, "next-call")
+                self.assertFalse(self.attempt.provider_uuid)
+                self.service.assign_lead.assert_called_once()
+
     def test_transfer_ack_alone_never_fabricates_audio_or_assigns(self):
         self.lead.lead_owner = "previous"
         self.funnel.previous_agent = "previous"

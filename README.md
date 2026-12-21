@@ -30,6 +30,10 @@ bench --site "$SITE" clear-cache
 
 Restart the affected web and worker processes through the site's normal service manager. Existing coordinator installations keep their selected route. A new site uses Calling Flow by default. Switch routes only after draining existing calls. Previous patient sessions should close before upgrade because department verification now covers the full session.
 
+## Vobiz Transfer API for incoming calls
+
+Version 0.6.0 adds **AI Funnel Settings → Direct browser transfers → Inbound transfer method**. Existing installations keep **SIP REFER**. To use the API, select **Vobiz Transfer API** here and on the matching inbound Livkit Human Transfer flow. This setting applies to every enabled inbound route on this site. Outbound routing is unchanged. For upgrade, testing and rollback, follow the [operator steps](docs/CALLING-FLOWS.md#vobiz-transfer-api).
+
 ## Inbound transfers only
 
 For a Frappe site dedicated to one company, select **Inbound transfers only** under **AI Funnel Settings → Calling mode**. This mode uses the signed Livkit workspace and this site's patient records. It does not require an ERP Company lookup, care service account, reviewer, earlier encounter or outbound dispatcher. Shared sites should keep their existing calling mode with company-scoped care.

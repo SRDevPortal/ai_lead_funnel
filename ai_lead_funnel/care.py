@@ -16,8 +16,9 @@ END_REASONS = {"ended", "blocked", "timeout", "transferred", "transfer_unknown"}
 ROUTE = {"company", "call_id", "sip_id", "number", "did", "room", "trunk", "type", "event_id"}
 FIELDS = {
     "care_route": (), "care_start": (), "care_end": ("reason",),
-    "care_reserve": ("reason", "refer_enabled", "allowed_endpoint_hashes"), "care_decline": ("reservation_id",),
-    "care_transferring": ("reservation_id", "confirmed", "authorization"), "care_transfer_unknown": ("reservation_id",),
+    "care_reserve": ("reason", "refer_enabled", "allowed_endpoint_hashes", "transfer_method"), "care_decline": ("reservation_id",),
+    "care_vobiz_execute": ("reservation_id", "transfer_method"),
+    "care_transferring": ("reservation_id", "confirmed", "authorization", "transfer_method"), "care_transfer_unknown": ("reservation_id",),
     "care_transferred": ("reservation_id",), "care_transfer_failed": ("reservation_id", "connected"),
     "care_task": ("reason", "callback_at"), "care_opt_out": ("confirmed",),
     "care_shipping": (), "care_prescription": (), "care_plan": (),
@@ -27,7 +28,7 @@ FIELDS = {
 FINAL_EVENTS = {"care_end", "care_transfer_unknown", "care_transferred", "care_transfer_failed", "care_opt_out"}
 
 
-TRANSFER_EVENTS = FINAL_EVENTS | {"care_route", "care_start", "care_reserve", "care_decline", "care_transferring"}
+TRANSFER_EVENTS = FINAL_EVENTS | {"care_route", "care_start", "care_reserve", "care_decline", "care_transferring", "care_vobiz_execute"}
 
 
 def _id(value):
@@ -257,6 +258,12 @@ def handle(b, s, replay=False):
         return _opt_out(session, b)
     if kind in FINAL_EVENTS:
         return transfer.transfer(session, None, s, b)
+    if kind == "care_vobiz_execute":
+        return transfer.execute_vobiz(session, patient, s, b)
+    if kind in ("care_reserve", "care_transferring"):
+        from . import vobiz_transfer
+        if not vobiz_transfer.matches(s, b):
+            return {"status": "unavailable", "reason": "method_mismatch"}
     if session.disposition or session.state not in ("Connected", "Reserved"):
         return BLOCKED
     if kind == "care_reserve":

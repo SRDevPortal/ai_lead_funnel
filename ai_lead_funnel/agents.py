@@ -58,6 +58,9 @@ def preflight(settings):
     from vobiz_system_call.api import settings as vsc
 
     errors = []
+    if settings.get("inbound_transfer_method") == "Vobiz Transfer API":
+        from . import vobiz_transfer
+        errors.extend(vobiz_transfer.preflight())
     direct = phone_routes.inbound_only(settings)
     routes = phone_routes.rows(settings)
     pools = {r.get("assignment_rule") or settings.assignment_rule for r in routes
@@ -318,7 +321,7 @@ def _still_reserved(res, funnel, attempt, settings, cfg):
             and _endpoint(mapping, pipeline, cfg) == res.endpoint)
 
 
-def reserve(funnel, attempt, settings, *, allowed=None):
+def reserve(funnel, attempt, settings, *, allowed=None, via_api=False):
     from . import core
 
     if (not _enabled(settings) or not _same_call(funnel, attempt) or attempt.get("ended_at")
@@ -346,11 +349,19 @@ def reserve(funnel, attempt, settings, *, allowed=None):
             return {"status": "unavailable"}
     else:
         users, pipeline = _candidates(funnel, settings, attempt)
+        if via_api:
+            from . import vobiz_client, vobiz_transfer
+            try:
+                info = vobiz_transfer.prepare(attempt.get("sip_id"), attempt.number, did)
+            except vobiz_client.Unavailable as exc:
+                return {"status": "unavailable", "reason": exc.reason}
         selected = next(_available(users, pipeline, cfg, allowed=allowed), None)
         if not selected:
             return {"status": "unavailable"}
         mapping, endpoint = selected
         log = _create_log(attempt, mapping, endpoint, did)
+        if via_api:
+            vobiz_transfer.bind(log, mapping, info)
         res = frappe.get_doc({
             "doctype": RESERVATION, "funnel": funnel.name, "lead": funnel.lead,
             "attempt": attempt.name, "agent": mapping.user, "mapping": mapping.name,
@@ -361,8 +372,40 @@ def reserve(funnel, attempt, settings, *, allowed=None):
         }).insert(ignore_permissions=True)
         mark_mapping_busy(mapping.name, log.name)
         _set(attempt, reservation=res.name, agent=res.agent, call_log=log.name, transfer_status="Reserved")
-    return {"status": "reserved", "reservation_id": res.name, "endpoint": res.endpoint,
+    return {"status": "reserved", **({"transfer_method": "vobiz_api"} if via_api else {}),
+            "reservation_id": res.name, "endpoint": res.endpoint,
             "pipeline": res.lead_pipeline, "ring_seconds": int(settings.ring_seconds)}
+
+
+def execute_vobiz(funnel, attempt, settings, payload):
+    from vobiz_system_call.api import settings as vsc
+    from . import core, vobiz_transfer
+
+    if (not _same_call(funnel, attempt) or attempt.direction != "Inbound"
+            or not vobiz_transfer.selected(settings) or payload.get("transfer_method") != vobiz_transfer.METHOD
+            or not attempt.reservation or payload.get("reservation_id") != attempt.reservation
+            or not _enabled(settings) or attempt.transfer_status != "Transferring"):
+        return {"status": "blocked"}
+    res = _locked(funnel, attempt)
+    if not res or res.status != "Transferring":
+        return {"status": "blocked"}
+    if (funnel.state != "Connected" or not core.recheck(funnel.name)
+            or not _still_reserved(res, funnel, attempt, settings, vsc.get_settings())):
+        return {"status": "transfer_failed", "reason": "reservation_expired"}
+    return vobiz_transfer.execute(settings, *_leg(res))
+
+
+def _confirmed_end(attempt, mapping, log):
+    from vobiz_system_call.api import lifecycle
+
+    if log.status not in lifecycle.TERMINAL:
+        return False
+    if attempt.provider_uuid and log.call_uuid == attempt.provider_uuid:
+        return True
+    if lifecycle.context(log).get("ai_vobiz"):
+        from . import vobiz_transfer
+        return vobiz_transfer.confirmed_end(attempt, mapping, log)
+    return False
 
 
 def transfer_event(funnel, attempt, payload):
@@ -379,11 +422,10 @@ def transfer_event(funnel, attempt, payload):
     # A verified provider end can release the mapping while a delayed REFER
     # result is still unknown. Never reclaim or release it a second time.
     if (event == "transferred" and res.status == "Released" and not res.active_key
-            and attempt.transfer_status == "Unknown" and attempt.provider_uuid
+            and attempt.transfer_status == "Unknown"
             and not attempt.get("ended_at")):
         mapping, log = _leg(res)
-        if (mapping.current_call_log or log.status not in lifecycle.TERMINAL
-                or log.call_uuid != attempt.provider_uuid):
+        if mapping.current_call_log or not _confirmed_end(attempt, mapping, log):
             return False
         _set(res, ownership_status=AWAITING)
         _set(attempt, transfer_status="Transferred")
@@ -606,7 +648,11 @@ def on_call_change(doc, method=None):
             doc.get("disposition_at") or doc.get("call_status") == "browser-audio-connected"
             or doc.get("cdr_sync_status") == "Synced"):
         return
-    reservation = frappe.db.get_value(RESERVATION, {"call_log": doc.name}, "name")
+    queue_for_log(doc.name)
+
+
+def queue_for_log(name):
+    reservation = frappe.db.get_value(RESERVATION, {"call_log": name}, "name")
     if reservation:
         _queue(reservation)
 
@@ -750,7 +796,6 @@ def check_browser_end(reservation):
 
 def reconcile(reservation):
     from . import core
-    from vobiz_system_call.api import lifecycle
 
     chain = _lock_chain(reservation)
     if not chain:
@@ -763,7 +808,7 @@ def reconcile(reservation):
     if res.get("ownership_status") == AWAITING:
         _confirm_owner(funnel, attempt, res, *_leg(res))
     if res.status in IN_FLIGHT | {"Transferred"}:
-        _, log = _leg(res)
+        mapping, log = _leg(res)
         due = bool(res.expires_at and frappe.utils.get_datetime(res.expires_at) <= frappe.utils.now_datetime())
         if res.status == "Transferring":
             if not due:
@@ -774,8 +819,7 @@ def reconcile(reservation):
             _set(attempt, transfer_status="Unknown")
             if attempt.name == funnel.current_attempt:
                 core.complete(funnel, attempt, "unknown")
-        if (log.status not in lifecycle.TERMINAL or not attempt.provider_uuid
-                or log.call_uuid != attempt.provider_uuid):
+        if not _confirmed_end(attempt, mapping, log):
             if due and res.expires_at:
                 _set(res, expires_at=None, release_reason="Awaiting confirmed call end")
             return
@@ -821,7 +865,8 @@ def sweep():
                AND (l.call_status IN ('browser-audio-connected','browser-ended-pending-provider')
                     OR l.cdr_sync_status='Synced'))
            OR (r.active_key IS NOT NULL AND r.status IN ('Transferred','Unknown')
-               AND COALESCE(a.provider_uuid,'')<>'' AND l.call_uuid=a.provider_uuid
+               AND ((COALESCE(a.provider_uuid,'')<>'' AND l.call_uuid=a.provider_uuid)
+                    OR l.call_status='vobiz-browser-ended')
                AND l.status IN ('Completed','Failed','Busy','No Answer','Cancelled','Canceled'))
            OR (r.status='Released' AND a.transfer_status='Transferred'
                AND r.ownership_status='Assigned'

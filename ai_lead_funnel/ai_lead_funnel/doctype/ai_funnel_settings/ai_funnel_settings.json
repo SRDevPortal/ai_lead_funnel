@@ -4,7 +4,7 @@
  "name": "AI Funnel Settings",
  "engine": "InnoDB",
  "creation": "2026-12-16 10:00:00.000000",
- "modified": "2026-12-21 08:20:00.044562",
+ "modified": "2026-12-21 15:50:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "actions": [],
@@ -52,6 +52,7 @@
   "review_user",
   "transfer_section",
   "browser_transfer_enabled",
+  "inbound_transfer_method",
   "answered_transfers_only",
   "reservation_seconds",
   "ring_seconds",
@@ -337,6 +338,15 @@
    "description": "Match existing patients by medical department and new leads by pipeline. Lead ownership changes only after the agent answers.",
    "fieldtype": "Check",
    "default": "0"
+  },
+  {
+   "fieldname": "inbound_transfer_method",
+   "label": "Inbound transfer method",
+   "fieldtype": "Select",
+   "options": "SIP REFER\nVobiz Transfer API",
+   "default": "SIP REFER",
+   "depends_on": "eval:doc.browser_transfer_enabled",
+   "description": "Match the method in Livkit Calling Flows. Vobiz uses this site's Vobiz Settings and public HTTPS webhook URL to ring the reserved browser. Outbound calls keep their current route."
   },
   {
    "fieldname": "answered_transfers_only",

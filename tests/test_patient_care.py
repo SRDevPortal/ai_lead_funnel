@@ -102,7 +102,7 @@ class CareTest(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
         for name in ("care_identity", "core", "agents", "care_transfer", "care_clinical",
-                     "care_actions", "care", "api"):
+                     "care_actions", "care", "api", "vobiz_transfer"):
             key = "ai_lead_funnel." + name
             spec = spec_from_file_location(key, Path(ai_lead_funnel.__file__).with_name(name + ".py"))
             module = module_from_spec(spec)
@@ -196,7 +196,7 @@ class CareTest(unittest.TestCase):
         timestamp = str(int(self.api.time.time()))
         self.frappe.request.get_data.return_value = raw
         self.frappe.request.headers = {
-            "X-Funnel-Timestamp": timestamp, "X-Funnel-Signature": policy.signature("fixture", timestamp, raw),
+            "X-Funnel-Timestamp": timestamp, "X-Funnel-Signature": policy.signature(self.config.get_password("shared_secret"), timestamp, raw),
         }
         self.prior = {key: Row(deepcopy(dict(value))) for key, value in self.docs.items()}
         response = self.api.event()
@@ -256,6 +256,66 @@ class CareTest(unittest.TestCase):
                 with self.subTest(field=field), patch.dict(self.config, {field: value}):
                     self.assertTrue(install.check(self.config))
         self.assertFalse(self.frappe.get_roles.called)
+
+    def vobiz_site(self):
+        self.direct_site()
+        self.config.inbound_transfer_method = "Vobiz Transfer API"
+        self.config.get_password = lambda *a, **k: "fixture-" * 5
+        self.route["sip_id"] = "12345678-1234-4321-9234-123456789001"
+        self.vsc.get_settings.return_value.webhook_base_url = "https://erp.example.test"
+        endpoint = "sip:agent@registrar.vobiz.ai"
+        self.vsc.get_browser_softphone_registrar.return_value = "registrar.vobiz.ai"
+        self.vsc.get_profile_endpoint_uri.return_value = endpoint
+        self.allowed = [policy.fingerprint(endpoint)]
+        self.begin()
+        return dict(reason="person", refer_enabled=True, allowed_endpoint_hashes=self.allowed,
+                    transfer_method="vobiz_api")
+
+    def test_signed_care_api_cannot_default_to_refer_or_claim_unverified_call(self):
+        args = self.vobiz_site()
+        self.assertEqual(self.direct_reserve().get("reason"), "method_mismatch")
+        client = self.vobiz_transfer.client
+        with patch.object(client, "resolve_inbound", side_effect=client.Unavailable("bridge_unresolved")):
+            self.assertEqual(self.event("reserve", **args),
+                             {"status": "unavailable", "reason": "bridge_unresolved"})
+        self.assertEqual(self.agent.availability_status, "Available")
+        self.assertFalse(self.agent.current_call_log)
+
+    def test_signed_care_browser_handoff_single_dispatch_no_early_answer(self):
+        args = self.vobiz_site()
+        client = self.vobiz_transfer.client
+        caller = "12345678-1234-4321-9234-123456789002"
+        with patch.object(client, "resolve_inbound", return_value=caller), patch.object(
+                client, "confirm_inbound") as confirm, patch.object(
+                client, "transfer_caller", return_value=("transferred", "api_accepted")) as post:
+            reserved = self.event("reserve", **args)
+            self.assertEqual(reserved.get("transfer_method"), "vobiz_api", reserved)
+            self.assertEqual(self.agent.availability_status, "Busy")
+            hold = dict(reservation_id=reserved["reservation_id"], transfer_method="vobiz_api")
+            self.assertEqual(self.event("vobiz_execute", **hold)["status"], "blocked")
+            self.assertEqual(self.event("transferring", **hold, authorization="automatic")["status"], "ok")
+            self.assertEqual(self.event("vobiz_execute", **hold, session="another")["status"], "blocked")
+            self.assertEqual(self.event("vobiz_execute", **hold, did="+15550109999")["status"], "blocked")
+            post.assert_not_called()
+            self.assertEqual(self.event("vobiz_execute", **hold),
+                             {"status": "transferred", "reason": "api_accepted"})
+            self.assertNotEqual(self.event("vobiz_execute", **hold)["status"], "transferred")
+            confirm.assert_called_once_with(caller, self.route["number"], self.route["did"], self.route["sip_id"])
+            post.assert_called_once()
+            self.assertIn("leg=caller", post.call_args.args[1])
+            self.assertIn("leg=ai", post.call_args.args[2])
+            self.assertNotIn("fixture", str(post.call_args))
+            log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+            self.assertFalse(log.call_uuid)
+            self.assertFalse(log.answer_time)
+            self.assertEqual(self.event("transferred", reservation_id=reserved["reservation_id"])["status"], "ok")
+            session = self.docs["AI Care Session", self.care_id]
+            self.assertEqual(session.state, "Awaiting answer")
+            data = json.loads(log.request_json)
+            data.update(browser_session_answered=True)
+            log.update(request_json=json.dumps(data), call_status="browser-audio-connected", modified=self.now)
+            self.care_transfer._check_answer(session)
+            self.assertEqual(session.state, "Transferred")
 
     def test_signed_automatic_transfer_reuses_the_live_reservation_without_spoken_confirmation(self):
         self.direct_site()
