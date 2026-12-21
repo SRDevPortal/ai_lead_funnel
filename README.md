@@ -37,11 +37,19 @@ For a Frappe site dedicated to one company, select **Inbound transfers only** un
 1. Keep **Emergency pause** on while configuring. Enter the Livkit workspace key and signed event secret. Keep the pilot list limited to the approved callers.
 2. Enter the business number and inbound LiveKit trunk once. Leave the CRM pipeline empty for existing patients only. To also route new leads, choose the pipeline, lead platform, CRM creator and eligible pool. For several numbers, configure the inbound rows in **Approved phone routes** instead. Each row supplies its own sales pipeline.
 3. Enable direct browser transfers. The receiving browser user needs Patient read access, a matching department, follow-up assignment, exact mapping pipeline, and an available registered browser in the Patient queue. Set the same browser destination in the published Livkit Human Transfer flow. Keep the phone number bound to the agent revision using that flow.
-4. Save and run **Check readiness**. After approval, enable the funnel and turn off **Observe only** and **Emergency pause**. Verify a controlled call separately. After the caller agrees, check the carrier result, human answer, AI exit and two-way audio.
+4. Save and run **Check readiness**. After approval, enable the funnel and turn off **Observe only** and **Emergency pause**. Verify a controlled call separately. Check the carrier result, human answer, AI exit and two-way audio.
 
 Only a unique active patient can enter the patient transfer path. A shared or uncertain match cannot become a new lead. The app does not send follow-up calls, WhatsApp notices or clinical responses in this mode. Existing opt-outs and reservation cleanup still work. Incoming CRM calls finish on hold with no next attempt.
 
 To roll back, pause, settle ongoing calls and review outstanding queued work before restoring the previous calling mode. The original outbound and clinical settings are retained. Restore the prior mode before reverting code or metadata.
+
+## Browser transfer disposition
+
+In **AI Funnel Settings → Direct browser transfers**, enable **Show disposition only for answered AI transfers** to suppress the Vobiz disposition popup when an AI reservation ends before a browser answer. The checkbox defaults to off. It applies to both patient care and sales. Livkit controls automatic transfer separately through the [signed handoff policy](docs/CALLING-FLOWS.md#5-transfer-ownership-and-patient-routing).
+
+After migration and cache clearing, reload Desk in the receiving browser. AI Lead Funnel uses Frappe's `page_js` hook on the Vobiz Agent Console. A candidate incoming Patient or CRM Lead popup makes one local read-only check after the console checks delivery problems (NDR). No polling runs. The check uses the current site setting, the signed-in agent's own terminal call log and the AI reservation marker. A browser SDK answer, answer timestamp or billable conversation keeps the native popup. Other calls, unrecognized records and lookup errors keep Vobiz's usual behavior.
+
+Disabling the checkbox restores normal handling at the next prompt. The setting does not change an open dialog, release a live call, save a disposition or erase call history. Vobiz still controls agent availability. Rerun the console compatibility tests when either Vobiz app changes.
 
 ## Scheduling
 
@@ -82,10 +90,11 @@ For rollback, pause ERP first, drain the isolated queue, reconcile active reserv
 
 ## Verification
 
-From the app checkout, run the offline suite with the bench interpreter.
+From the app checkout, run the offline suite with the bench interpreter. The Node.js tests load the two sibling Vobiz apps and exercise their actual console methods with simulated browser controls and responses.
 
 ~~~sh
 ../../env/bin/python -B -m unittest discover -s tests
+node --test tests/transfer_disposition.test.js
 ~~~
 
 A disabled, paused development site named localhost can also run the following transaction test from the bench directory. It creates synthetic rows and rolls back. The test uses an intercepted transport and does not dial a number.

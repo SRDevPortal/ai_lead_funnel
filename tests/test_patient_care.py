@@ -257,6 +257,58 @@ class CareTest(unittest.TestCase):
                     self.assertTrue(install.check(self.config))
         self.assertFalse(self.frappe.get_roles.called)
 
+    def test_signed_automatic_transfer_reuses_the_live_reservation_without_spoken_confirmation(self):
+        self.direct_site()
+        self.begin()
+        args = dict(reservation_id=self.direct_reserve()["reservation_id"], authorization="automatic")
+        self.assertEqual(self.event("transferring", **args), {"status": "ok"})
+        session = self.docs["AI Care Session", self.care_id]
+        log = self.docs["Vobiz Call Log", session.call_log]
+        self.assertEqual(session.state, "Transferring")
+        self.assertEqual(json.loads(log.request_json)["ai_funnel_transfer_authorization"], "automatic")
+        self.assertEqual(self.event("transferring", event_id=str(self.counter), **args), {"status": "blocked"})
+        self.assertEqual(self.event("transferred", reservation_id=args["reservation_id"]), {"status": "ok"})
+        self.assertEqual(session.state, "Awaiting answer")
+        self.assertFalse(log.answer_time)
+
+    def test_automatic_handoff_is_exclusive_and_never_authorizes_clinical_writes(self):
+        self.config.browser_transfer_enabled = 1
+        args = dict(reservation_id=self.begin("person")["reservation_id"])
+        for extra in (dict(authorization="automatic", confirmed=True),
+                      dict(authorization="automatic", confirmed=False),
+                      dict(authorization=None, confirmed=True), dict(authorization="manual"),
+                      dict(authorization=True), dict(authorization="automatic", session="foreign")):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.event("transferring", **args, **extra), {"status": "blocked"})
+        for action in ("opt_out", "confirm", "preview", "task", "decline"):
+            self.assertEqual(self.event(action, authorization="automatic"), {"status": "blocked"})
+        self.assertEqual(self.event("transferring", confirmed=True, **args), {"status": "ok"})
+        log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+        self.assertEqual(json.loads(log.request_json)["ai_funnel_transfer_authorization"], "spoken")
+
+    def test_automatic_handoff_still_checks_reservation_ownership_and_availability(self):
+        self.direct_site()
+        self.begin()
+        reservation = self.direct_reserve()
+        self.assertEqual(self.event("transferring", authorization="automatic",
+                                    reservation_id="wrong"), {"status": "blocked"})
+        self.agent.pipeline = "Other"
+        self.assertEqual(self.event("transferring", authorization="automatic",
+                                    reservation_id=reservation["reservation_id"]), {"status": "unavailable"})
+        self.assertFalse(self.agent.current_call_log)
+
+    def test_automatic_handoff_rejects_tampered_signature(self):
+        self.direct_site()
+        self.begin()
+        reservation = self.direct_reserve()
+        self.assertEqual(self.event("transferring", reservation_id=reservation["reservation_id"]),
+                         {"status": "blocked"})
+        body = json.loads(self.frappe.request.get_data.return_value)
+        self.frappe.request.get_data.return_value = json.dumps({**body, "authorization": "automatic"}).encode()
+        with self.assertRaises(PermissionError):
+            self.api.event()
+        self.assertEqual(self.docs["AI Care Session", self.care_id].state, "Reserved")
+
     def test_dedicated_site_uses_only_the_receiving_patient_agent(self):
         self.direct_site()
         self.begin()

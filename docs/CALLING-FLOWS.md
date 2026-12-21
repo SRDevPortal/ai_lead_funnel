@@ -111,6 +111,19 @@ Use reliable event delivery. A queued webhook is not an attempt. The lead advanc
 
 The signed `inbound` event includes `did` and `trunk`. With Approved phone routes, signed sales events `answered`, `reserve` and `transferring` include the bound `did`, `trunk` and lowercase `direction` (`inbound` or `outbound`). All care events carry the same inbound DID, trunk, room, SIP call and number. For both `reserve` and `care_reserve`, Livkit sends `allowed_endpoint_hashes` containing 1 to 250 lowercase SHA-256 hex digests of exact UTF-8 browser SIP URIs for the selected route. Frappe filters the eligible pool before taking browser locks, then checks the locked mapping again. This keeps other teams and shared browser logins out of the reservation. The matching response carries `pipeline`, `endpoint`, `reservation_id` and `ring_seconds`. The new routing table requires the endpoint hashes. Older single-number callers can omit them while upgrading.
 
+### Transfer authorization
+
+Install AI Lead Funnel 0.5.0 and migrate the site before enabling automatic transfer on the matching published Livkit Human Transfer flow. Keep existing flows in confirmation mode during rollout. The trusted Livkit signer sends exactly one of these fields with the active reservation and the usual signed `care_transferring` envelope.
+
+| Handoff policy | Signed field |
+| --- | --- |
+| Ask the caller | `"confirmed": true` |
+| Automatically transfer after the announcement | `"authorization": "automatic"` |
+
+Both forms recheck the same caller, care session, authorized browser and unexpired reservation. The browser call log records the basis as `ai_funnel_transfer_authorization`. The automatic field applies solely to care transfer initiation. It cannot authorize clinical actions or opt-outs. Ordinary sales transfer events remain unchanged.
+
+To roll back, restore the confirmation flow and its agent binding, drain pending transfers, disable the optional disposition filter and only then revert the ERP release. Preserve existing logs and reservations during reconciliation.
+
 The Browser Softphone currently checks that the incoming browser leg presents the business DID as caller ID. Confirm that behavior on each carrier route. If the carrier presents the customer's number instead, the browser rejects the call. A carrier acknowledgement alone never creates a human answer. A patient handoff without a matching SDK answer waits for local reconciliation and moves to Unknown if evidence remains missing. An ambiguous result must be reconciled before any new transfer.
 
 A CRM Lead requires an exact, nonblank match between sr_lead_pipeline and the Vobiz User Mapping pipeline. The previous agent is preferred only while eligible. Reservation and ringing preserve the owner. A successful transfer notice must also match an authenticated browser answer or independently verified provider evidence for the same reserved user, call and endpoint. The app rechecks lead eligibility and updates lead_owner through the assignment service. A late browser event may take one repair cycle. Failed ownership updates appear under Needs attention.

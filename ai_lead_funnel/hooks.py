@@ -8,6 +8,7 @@ before_install = "ai_lead_funnel.install.check_local_apps"
 after_install = "ai_lead_funnel.install.setup"
 after_migrate = "ai_lead_funnel.install.setup"
 doctype_js = {"AI Lead Funnel":"ai_lead_funnel/page/ai_funnel_dashboard/lead_actions.js"}
+page_js = {"vobiz-agent-console": "public/js/transfer_disposition.js"}
 doc_events = {
     "CRM Lead": {
         "before_insert": "ai_lead_funnel.core.before_lead",

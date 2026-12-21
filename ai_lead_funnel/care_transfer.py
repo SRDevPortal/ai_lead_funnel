@@ -120,14 +120,19 @@ def transfer(session, patient, settings, payload):
         release(session, "Declined")
         return OK
     if kind == "care_transferring" and session.state == "Reserved":
-        if payload.get("confirmed") is not True:
+        # Livkit signs one authorization basis for this reservation. Automatic
+        # handoff never implies spoken consent for another action.
+        automatic = payload.get("authorization") == "automatic" and "confirmed" not in payload
+        spoken = payload.get("confirmed") is True and "authorization" not in payload
+        if not (automatic or spoken):
             return BLOCKED
         if not _valid(session, patient, settings):
             release(session, "Unavailable")
             return UNAVAILABLE
         _, log = _leg(session)
         context = json.loads(log.request_json)
-        context.update(ai_funnel_refer_at=frappe.utils.now(), ai_funnel_ring_seconds=int(settings.ring_seconds))
+        context.update(ai_funnel_refer_at=frappe.utils.now(), ai_funnel_ring_seconds=int(settings.ring_seconds),
+                       ai_funnel_transfer_authorization="automatic" if automatic else "spoken")
         frappe.db.set_value(agents.LOG, log.name, {
             "call_status": "browserCallStarted", "request_json": json.dumps(context),
         })

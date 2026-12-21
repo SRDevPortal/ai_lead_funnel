@@ -17,7 +17,7 @@ ROUTE = {"company", "call_id", "sip_id", "number", "did", "room", "trunk", "type
 FIELDS = {
     "care_route": (), "care_start": (), "care_end": ("reason",),
     "care_reserve": ("reason", "refer_enabled", "allowed_endpoint_hashes"), "care_decline": ("reservation_id",),
-    "care_transferring": ("reservation_id", "confirmed"), "care_transfer_unknown": ("reservation_id",),
+    "care_transferring": ("reservation_id", "confirmed", "authorization"), "care_transfer_unknown": ("reservation_id",),
     "care_transferred": ("reservation_id",), "care_transfer_failed": ("reservation_id", "connected"),
     "care_task": ("reason", "callback_at"), "care_opt_out": ("confirmed",),
     "care_shipping": (), "care_prescription": (), "care_plan": (),
