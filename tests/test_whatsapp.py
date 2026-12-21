@@ -288,6 +288,23 @@ class WhatsAppTest(unittest.TestCase):
         self.chat.status = "Pending"
         self.assertFalse(self.wa.ready(self.f))
 
+    def test_transfer_only_skips_whatsapp_except_existing_lead_opt_out(self):
+        self.settings.delivery_mode = "Inbound transfers only"
+        self.wa._classify = Mock()
+        self.wa.after_message(self.message)
+        self.assertEqual(len(self.docs), 3)
+        self.assertIsNone(self.wa._screen("C", "123"))
+        self.wa._classify.assert_not_called()
+        self.core.enroll.assert_not_called()
+        self.f.update(state="Dispatching", wa_message="123", wa_screened_message="123")
+        self.assertFalse(self.wa.notify(self.f))
+        self.wa._send_notice.assert_not_called()
+        self.assertEqual(self.chat.status, "Open")
+        self.f.wa_screened_message = "older"
+        self.message.body = "Stop"
+        self.wa._screen("C", "123")
+        self.assertEqual(self.core.qualify.call_args.args, ("F", "opt_out"))
+
     def test_opt_out_after_handoff_even_if_a_later_message_arrives(self):
         self.chat.status = "Pending"
         self.f.state = "Connected"

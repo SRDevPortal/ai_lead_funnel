@@ -14,7 +14,7 @@ OK={"status":"ok"}
 def validate_preflight(f,a,s):
     from . import whatsapp
     now=now_datetime()
-    if not (core.live(s) and f.permission_to_call and f.current_attempt==a.name
+    if not (core.outbound_live(s) and f.permission_to_call and f.current_attempt==a.name
             and f.state=="Dispatching" and a.direction=="Outbound" and not a.counted
             and a.status in ("Submitting","Queued","Unknown")
             and f.attempt_count<s.max_attempts and a.date_started==now.date()
@@ -34,6 +34,8 @@ def validate_preflight(f,a,s):
 
 
 def make_attempt(f, s, number, direction="Outbound", call_id=None, *, did=None, trunk=None):
+    if direction=="Outbound" and phone_routes.inbound_only(s):
+        return
     now=now_datetime()
     key=policy.fingerprint(number,now.date())
     if frappe.db.exists(core.ATTEMPT,{"day_key":key}):
@@ -77,6 +79,9 @@ def _insert_phone_lead(number,s,pipeline):
     lead=frappe.new_doc("CRM Lead")
     lead.update(dict(first_name="Incoming enquiry",mobile_no=number,
         sr_lead_pipeline=pipeline,sr_lead_platform=s.inbound_platform,lead_owner=None))
+    if phone_routes.inbound_only(s):
+        # Only this signed phone intake opts into the funnel. Ordinary CRM inserts stay untouched.
+        lead.update(dict(alf_enabled=1,alf_state="Screening"))
     try:
         lead._set_defaults()
     except ImportError as exc:
@@ -128,7 +133,7 @@ def incoming(b,s):
         return DENIED
     if genuine:
         lead=genuine[0]
-        if phone_routes.rows(s) and lead.get("sr_lead_pipeline") != pipeline:
+        if (phone_routes.rows(s) or phone_routes.inbound_only(s)) and lead.get("sr_lead_pipeline") != pipeline:
             return DENIED
     else:
         if not s.inbound_platform:
@@ -309,7 +314,7 @@ def handle(b,s,flow_only=False):
             core.sync(f)
         return OK
     if kind=="callback":
-        if f.state!="Connected" or not core.live(s) or not b.get("callback_at"):
+        if f.state!="Connected" or not core.outbound_live(s) or not b.get("callback_at"):
             return DENIED
         requested=get_datetime(b["callback_at"])
         if (requested.tzinfo or requested<=now_datetime()

@@ -38,9 +38,12 @@ def release(session, outcome):
 
 def _allowed(mapping, patient, settings):
     from .care_identity import permitted
-    return (mapping.user not in ("Guest", "Administrator", settings.care_service_user)
-            and frappe.db.get_value("User", mapping.user, "enabled")
-            and permitted(patient, mapping.user)
+    if (not mapping.user or mapping.user in ("Guest", "Administrator")
+            or not frappe.db.get_value("User", mapping.user, "enabled") or not permitted(patient, mapping.user)):
+        return False
+    if phone_routes.inbound_only(settings):
+        return True
+    return (mapping.user != settings.care_service_user
             and frappe.has_permission("Company", "read", doc=settings.care_company, user=mapping.user))
 
 
@@ -93,7 +96,7 @@ def reserve(session, patient, settings, payload):
     if not agents._browser_ready(cfg):
         return UNAVAILABLE
     users = [row["user"] for row in patient_route_mappings(patient)
-             if row.get("user") and row["user"] not in ("Guest", "Administrator", settings.care_service_user)]
+             if row.get("user") and row["user"] not in ("Guest", "Administrator")]
     for mapping, endpoint in agents._available(users, pipeline, cfg, patient, allowed=allowed):
         if not _allowed(mapping, patient, settings):
             continue

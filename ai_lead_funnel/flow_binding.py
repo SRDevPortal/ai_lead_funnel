@@ -31,7 +31,7 @@ def route_key(settings, pipeline=None):
 
 def matches(attempt, settings):
     mode = attempt.get("delivery_mode") or LEGACY
-    if mode != route(settings):
+    if phone_routes.inbound_only(settings) or mode != route(settings):
         return False
     expected = attempt.get("route_key")
     if phone_routes.rows(settings) and (mode != FLOW or not phone_routes.outbound_choices(

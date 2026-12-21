@@ -239,6 +239,74 @@ class JourneyTest(unittest.TestCase):
         self.whatsapp._send_notice.assert_not_called()
         self.transport.post.assert_not_called()
 
+    def test_transfer_only_accepts_matching_sales_route_without_callbacks(self):
+        self.core.sales_allowed = Mock(return_value=True)  # Confirmed non-patient.
+        self.cfg.update(delivery_mode="Inbound transfers only", care_trunk="ST_in",
+                        inbound_pipeline="Test", pipelines="", browser_transfer_enabled=1)
+        request = dict(type="inbound", number=self.lead.mobile_no, did=self.cfg.business_did,
+                       call_id="incoming", trunk="ST_in")
+        for mismatched in (dict(trunk=None), dict(trunk="other"), dict(did="+15550109999")):
+            self.assertEqual(self.api.handle({**request, **mismatched}, self.cfg), self.api.DENIED)
+        with patch.dict(self.lead, sr_lead_pipeline="Other"):
+            self.assertEqual(self.api.handle(request, self.cfg), self.api.DENIED)
+        result = self.api.handle(request, self.cfg)
+        a = self.db.get_doc(self.core.ATTEMPT, result["attempt_id"])
+        route = dict(direction="inbound", did=a.did, trunk=a.trunk)
+        self.assertEqual(self.event("answered", a, **route), self.api.OK)
+        self.assertEqual(self.event("callback", a, callback_at="2026-12-17 11:00:00"), self.api.DENIED)
+        self.agents.reserve.return_value = {"status": "unavailable"}
+        digest = policy.fingerprint("sip:browser@pbx.test")
+        self.assertEqual(self.event("reserve", a, **route, allowed_endpoint_hashes=[digest]),
+                         {"status": "unavailable"})
+        self.assertEqual(self.agents.reserve.call_args.kwargs["allowed"], {digest})
+        self.assertEqual(self.event("ended", a, outcome="connected"), self.api.OK)
+        self.assertEqual(self.f.state, "Hold")
+        self.assertIsNone(self.f.next_attempt)
+        self.assertIsNone(self.f.callback_at)
+        self.assertIsNone(self.dispatch.claim(self.cfg, self.now + timedelta(days=2)))
+        self.transport.post.assert_not_called()
+
+    def test_transfer_only_does_not_auto_enroll_or_grant_calling_permission(self):
+        self.core.sales_allowed = Mock(return_value=True)
+        self.cfg.update(delivery_mode="Inbound transfers only", inbound_pipeline="Test")
+        lead = self.db.get_doc(dict(doctype="CRM Lead", name="New", status="New", mobile_no="+15550101004",
+                                    sr_lead_pipeline="Test", lead_owner="owner")).insert()
+        self.core.before_lead(lead)
+        self.assertEqual(lead.lead_owner, "owner")
+        self.assertFalse(lead.alf_enabled)
+        self.assertIsNone(self.core.enroll(lead.name))
+        lead.lead_owner = None
+        f = self.core.enroll(lead.name, "Phone")
+        self.assertFalse(f.permission_to_call)
+        self.assertIsNone(self.api.make_attempt(f, self.cfg, lead.mobile_no))
+        self.core.qualify(f.name, "workable")
+        self.assertIsNone(f.next_attempt)
+        self.frappe.enqueue.assert_not_called()
+
+    def test_transfer_only_blocks_previously_queued_work_and_retries(self):
+        self.enable_flow()
+        claim = self.dispatch.claim(self.cfg, self.now)
+        a = self.db.get_doc(self.core.ATTEMPT, claim)
+        self.cfg.delivery_mode = "Inbound transfers only"
+        with patch.dict(a, status="Retry", next_retry=self.now):
+            self.assertIsNone(self.dispatch.claim(self.cfg, self.now))
+        with patch.dict(a, status="Queued"):
+            self.assertEqual(self.permit(a), self.api.DENIED)
+        self.dispatch.tick()
+        self.dispatch.deliver(claim)
+        self.assertEqual(a.status, "Cancelled")
+        self.whatsapp._send_notice.assert_not_called()
+        self.flow_post.assert_not_called()
+        self.transport.post.assert_not_called()
+
+    def test_transfer_only_revokes_legacy_preflight_but_keeps_opt_out(self):
+        self.core.qualify(self.f.name, "workable")
+        a = self.next_attempt()
+        self.cfg.delivery_mode = "Inbound transfers only"
+        self.assertEqual(self.event("preflight", a), self.api.DENIED)
+        self.assertEqual(self.event("opt_out", a), self.api.OK)
+        self.safety.block_number.assert_called_once()
+
     def test_inbound_connection_supersedes_pending_whatsapp_callback(self):
         self.cfg.inbound_pipeline = "Test"
         self.core.qualify(self.f.name, "workable")

@@ -30,6 +30,19 @@ bench --site "$SITE" clear-cache
 
 Restart the affected web and worker processes through the site's normal service manager. Existing coordinator installations keep their selected route. A new site uses Calling Flow by default. Switch routes only after draining existing calls. Previous patient sessions should close before upgrade because department verification now covers the full session.
 
+## Inbound transfers only
+
+For a Frappe site dedicated to one company, select **Inbound transfers only** under **AI Funnel Settings → Calling mode**. This mode uses the signed Livkit workspace and this site's patient records. It does not require an ERP Company lookup, care service account, reviewer, earlier encounter or outbound dispatcher. Shared sites should keep their existing calling mode with company-scoped care.
+
+1. Keep **Emergency pause** on while configuring. Enter the Livkit workspace key and signed event secret. Keep the pilot list limited to the approved callers.
+2. Enter the business number and inbound LiveKit trunk once. Leave the CRM pipeline empty for existing patients only. To also route new leads, choose the pipeline, lead platform, CRM creator and eligible pool. For several numbers, configure the inbound rows in **Approved phone routes** instead. Each row supplies its own sales pipeline.
+3. Enable direct browser transfers. The receiving browser user needs Patient read access, a matching department, follow-up assignment, exact mapping pipeline, and an available registered browser in the Patient queue. Set the same browser destination in the published Livkit Human Transfer flow. Keep the phone number bound to the agent revision using that flow.
+4. Save and run **Check readiness**. After approval, enable the funnel and turn off **Observe only** and **Emergency pause**. Verify a controlled call separately. After the caller agrees, check the carrier result, human answer, AI exit and two-way audio.
+
+Only a unique active patient can enter the patient transfer path. A shared or uncertain match cannot become a new lead. The app does not send follow-up calls, WhatsApp notices or clinical responses in this mode. Existing opt-outs and reservation cleanup still work. Incoming CRM calls finish on hold with no next attempt.
+
+To roll back, pause, settle ongoing calls and review outstanding queued work before restoring the previous calling mode. The original outbound and clinical settings are retained. Restore the prior mode before reverting code or metadata.
+
 ## Scheduling
 
 The Frappe scheduler runs a one-minute repair hook. For precise WhatsApp timing, run one timer for the site from its sites directory or adapt [the user service](ops/ai-lead-funnel@.service) to the bench path. Do not run two timers on one site. The file assumes the bench lives under the operator's home directory.

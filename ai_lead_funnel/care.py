@@ -1,5 +1,5 @@
 """Call-bound patient care. Only api.event authenticates and dispatches these functions."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 import json
 import secrets
@@ -27,6 +27,9 @@ FIELDS = {
 FINAL_EVENTS = {"care_end", "care_transfer_unknown", "care_transferred", "care_transfer_failed", "care_opt_out"}
 
 
+TRANSFER_EVENTS = FINAL_EVENTS | {"care_route", "care_start", "care_reserve", "care_decline", "care_transferring"}
+
+
 def _id(value):
     return isinstance(value, str) and 0 < len(value) <= 140 and value.isprintable() and value.strip() == value
 
@@ -39,6 +42,12 @@ def _account(user, company):
 
 def readiness(settings):
     """Local checks only. Never contact DGX, a carrier or a customer."""
+    if phone_routes.inbound_only(settings):
+        if not all(frappe.db.exists("DocType", dt) for dt in ("Patient", "Medical Department")):
+            return ["Install Patient and Medical Department before enabling patient transfers."]
+        if not frappe.get_meta("Patient").has_field("sr_medical_department") or not identity.indexed():
+            return ["Check the Patient department and Vobiz phone indexes."]
+        return []
     if not settings.get("care_enabled"):
         return []
     errors = []
@@ -99,12 +108,16 @@ def _as_service(user):
 
 def _valid(b, s):
     kind = b.get("type")
-    if (kind not in FIELDS or not s.care_company or not s.company or b.get("company") != s.company
+    direct = phone_routes.inbound_only(s)
+    if direct and kind not in TRANSFER_EVENTS:
+        return False
+    if (kind not in FIELDS or (not direct and not s.care_company) or not s.company or b.get("company") != s.company
             or any(not _id(b.get(k)) for k in ROUTE)
             or not policy.is_number(b["number"]) or b["number"] == b["did"]
             or not policy.is_number(b["did"]) or not phone_routes.care_allowed(s, b)):
         return False
-    if kind not in FINAL_EVENTS and not (s.care_enabled and core.live(s) and policy.in_cohort(s, b["number"])):
+    enabled = s.browser_transfer_enabled if direct else s.care_enabled
+    if kind not in FINAL_EVENTS and not (enabled and core.live(s) and policy.in_cohort(s, b["number"])):
         return False
     permitted = ROUTE.union(FIELDS[kind])
     if kind != "care_route":
@@ -117,7 +130,9 @@ def _valid(b, s):
 def _keys(b, s):
     route = policy.fingerprint(s.company, b["trunk"], b["sip_id"], b["room"])
     call = policy.fingerprint(s.company, b["call_id"])
-    binding = policy.fingerprint(route, call, b["number"], b["did"], s.care_company)
+    # Separate the session namespaces even if an operator changes modes mid-call.
+    scope = ("transfer", frappe.local.site) if phone_routes.inbound_only(s) else (s.care_company,)
+    binding = policy.fingerprint(route, call, b["number"], b["did"], *scope)
     return route, call, binding
 
 
@@ -136,12 +151,14 @@ def _patient_key(patient):
 def _session(b, s):
     """Lock the session before the patient, including on repeated route checks."""
     route, call, binding = _keys(b, s)
+    direct = phone_routes.inbound_only(s)
+    company, reviewer = (None, None) if direct else (s.care_company, s.care_reviewer)
     name = frappe.db.get_value(SESSION, {"route_key": route}, "name", for_update=True)
     if name:
         session = frappe.get_doc(SESSION, name, for_update=True)
         if (session.binding.partition(":")[0] != binding or session.call_key != call or session.company != s.company
-                or session.care_company != s.care_company or session.callback_number != b["number"]
-                or session.reviewer != s.care_reviewer):
+                or (session.care_company or None) != company or session.callback_number != b["number"]
+                or (session.reviewer or None) != reviewer):
             return None, None
         return session, None
     if b["type"] != "care_route":
@@ -149,13 +166,17 @@ def _session(b, s):
     resolved = _resolve(b["number"], s)
     audience, patient = resolved
     if audience == "new_enquiry":
+        if direct and not phone_routes.inbound_pipeline(s, b):
+            return None, None
         return "new_enquiry", None
+    if direct and not patient:
+        return None, None
     if patient:
         # Two 64-character digests fit the existing 140-character Data field.
         # The call stays identifiable for cleanup if the patient changes later.
         binding += ":" + _patient_key(patient)
     session = frappe.get_doc(dict(
-        doctype=SESSION, company=s.company, care_company=s.care_company, reviewer=s.care_reviewer,
+        doctype=SESSION, company=s.company, care_company=company, reviewer=reviewer,
         patient=patient.name if patient else None, audience=audience, callback_number=b["number"], did=b["did"],
         route_key=route, call_key=call, binding=binding, state="Routed",
     )).insert(ignore_permissions=True, set_name=secrets.token_hex(24))
@@ -272,7 +293,8 @@ def process(b, s):
     A repeated grant cannot revive an ended session or a stale prescription.
     The only durable replay data is the signed request digest and result code.
     """
-    if b.get("type") == "care_route" and not s.care_enabled:
+    direct = phone_routes.inbound_only(s)
+    if b.get("type") == "care_route" and not direct and not s.care_enabled:
         # Livkit checks patient identity first, even on a sales-only installation.
         # A positive, ambiguous or unavailable patient lookup never becomes a lead.
         if (core.live(s) and set(b) == ROUTE and all(_id(b[k]) for k in ROUTE)
@@ -295,14 +317,16 @@ def process(b, s):
                 return {"status": old.status}
             if old and old.status == "ok" and b["type"] in FINAL_EVENTS:
                 return OK
-            if (not _account(s.care_service_user, s.care_company)
-                    or s.care_service_user == s.care_reviewer):
-                return BLOCKED
-            if b["type"] not in FINAL_EVENTS and (
-                    not _account(s.care_reviewer, s.care_company)
-                    or "Physician" not in frappe.get_roles(s.care_reviewer)):
-                return BLOCKED
-            with _as_service(s.care_service_user):
+            if not direct:
+                if (not _account(s.care_service_user, s.care_company)
+                        or s.care_service_user == s.care_reviewer):
+                    return BLOCKED
+                if b["type"] not in FINAL_EVENTS and (
+                        not _account(s.care_reviewer, s.care_company)
+                        or "Physician" not in frappe.get_roles(s.care_reviewer)):
+                    return BLOCKED
+            actor = nullcontext() if direct else _as_service(s.care_service_user)
+            with actor:
                 reply = handle(b, s, replay=bool(old))
                 if not old:
                     frappe.get_doc(dict(

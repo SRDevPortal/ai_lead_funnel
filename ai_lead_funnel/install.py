@@ -73,22 +73,26 @@ def upgrade_delivery_mode():
 
 
 def validate_settings(s):
-    window(now_datetime(),s)
+    direct = phone_routes.inbound_only(s)
+    if not direct:
+        window(now_datetime(), s)
     for key, low, high in [
         ("max_attempts",1,5),("max_concurrent",1,100),("calls_per_second",1,20),
         ("timeout_seconds",1,30),("max_retries",0,5),("failure_threshold",1,20),
         ("cooldown_minutes",1,1440),("silence_seconds",5,3600),
         ("reservation_seconds",10,180),("ring_seconds",3,60)
     ]:
+        if direct and key not in ("ring_seconds", "reservation_seconds", "max_attempts"):
+            continue
         if not low <= int(s.get(key) or 0) <= high:
             frappe.throw(f"{key} must be between {low} and {high}.")
     if s.ring_seconds >= s.reservation_seconds:
         frappe.throw("The reservation must outlast the ringing interval.")
-    if s.get("review_user") and (s.review_user=="Guest" or not frappe.db.get_value("User",s.review_user,"enabled")):
+    if not direct and s.get("review_user") and (s.review_user=="Guest" or not frappe.db.get_value("User",s.review_user,"enabled")):
         frappe.throw("Choose an enabled user for human review.")
     if not s.enabled or s.paused:
         return
-    if not s.activated_at or s.has_value_changed("enabled") or s.has_value_changed("shadow_mode"):
+    if not s.activated_at or any(s.has_value_changed(field) for field in ("enabled", "shadow_mode", "delivery_mode")):
         s.activated_at=now_datetime()
     problems=check(s)
     if problems:
@@ -145,16 +149,25 @@ def delivery_checks(s):
 
 def check(s):
     errors=[]
-    if get_system_timezone() not in ("Asia/Calcutta","Asia/Kolkata"):
+    direct = phone_routes.inbound_only(s)
+    if not direct and get_system_timezone() not in ("Asia/Calcutta","Asia/Kolkata"):
         errors.append("Use the India site timezone before enabling the funnel.")
     routes = phone_routes.rows(s)
     inbound = phone_routes.inbound_pipelines(s)
     errors.extend(phone_routes.issues(s))
-    if routes and flow_binding.route(s) != flow_binding.FLOW:
-        errors.append("Use Calling Flow delivery with Approved phone routes.")
-    if not (s.wa_channels or inbound):
-        errors.append("Select dedicated WhatsApp channels or a dedicated inbound pipeline.")
-    if s.get("care_enabled"):
+    if direct:
+        if not s.browser_transfer_enabled:
+            errors.append("Allow direct browser transfers for inbound calls.")
+        if routes and not inbound:
+            errors.append("Include an inbound number and trunk in Approved phone routes.")
+        if not routes and not phone_routes.valid_trunk(s.care_trunk):
+            errors.append("Enter the LiveKit inbound trunk ID for the business number.")
+    else:
+        if routes and flow_binding.route(s) != flow_binding.FLOW:
+            errors.append("Use Calling Flow delivery with Approved phone routes.")
+        if not (s.wa_channels or inbound):
+            errors.append("Select dedicated WhatsApp channels or a dedicated inbound pipeline.")
+    if direct or s.get("care_enabled"):
         from .care import readiness as care_readiness
         errors.extend(care_readiness(s))
     if not s.shadow_mode:
@@ -162,19 +175,19 @@ def check(s):
             numbers=entries(s.pilot_numbers)
             if not numbers or not all(in_cohort(s,n) for n in numbers):
                 errors.append("Provide authorised internal E.164 numbers for the pilot, excluding the business number.")
-        errors.extend(delivery_checks(s))
-        secret=s.shared_secret or ""
-        if secret and not secret.strip("*"):
-            secret=s.get_password("shared_secret",raise_exception=False) or ""
+        if not direct:
+            errors.extend(delivery_checks(s))
+        secret = _password(s, "shared_secret")
         if len(secret.strip())<32 or secret!=secret.strip() or (not routes and not is_number(s.business_did)):
             errors.append("Set a signing secret of at least 32 characters and a valid business number.")
-        if not s.live_tested or not s.routes_confirmed:
+        if not direct and (not s.live_tested or not s.routes_confirmed):
             errors.append("Verify calling permission, carrier capacity, dedicated routing and legacy queue exclusions.")
         if not re.fullmatch("[A-Za-z0-9_-]{1,64}",s.company or ""):
             errors.append("Provide a valid Livkit company key.")
-        if not entries(s.pipelines) or not inbound <= entries(s.pipelines):
+        pipelines = phone_routes.pipelines(s)
+        if not direct and (not pipelines or not inbound <= pipelines):
             errors.append("List the dedicated pipelines, including the inbound pipeline if selected.")
-        if any(not frappe.db.exists("SR Lead Pipeline",p) for p in entries(s.pipelines)):
+        if any(not frappe.db.exists("SR Lead Pipeline",p) for p in pipelines):
             errors.append("Use existing SR Lead Pipeline names.")
         if inbound and not (s.inbound_platform and frappe.db.exists("SR Lead Platform",s.inbound_platform)):
             errors.append("Select the CRM platform for direct phone leads.")
@@ -183,9 +196,10 @@ def check(s):
         from . import agents,whatsapp
         if s.browser_transfer_enabled:
             errors.extend(agents.preflight(s))
-        if s.wa_channels:
+        if not direct and s.wa_channels:
             errors.extend(whatsapp.preflight(s))
-        errors.extend(assignment_checks(s))
+        if inbound or not direct:
+            errors.extend(assignment_checks(s))
     return errors
 
 
@@ -207,7 +221,7 @@ def assignment_checks(s):
             errors.append("A global assignment fallback can claim managed leads.")
         for row in frappe.get_all("New Assignement System Rule", filters={"enabled":1},fields=["*"]):
             match_all = not _is_match_any(row)
-            if match_all and row.pipeline and all(not _matches_any(row.pipeline,p) for p in entries(s.pipelines)):
+            if match_all and row.pipeline and all(not _matches_any(row.pipeline,p) for p in phone_routes.pipelines(s)):
                 continue
             if match_all and existing.enable_metadata_based_assignment and any(
                 r.fieldname=="alf_enabled" and r.operator=="Not Equals" and str(r.value).strip()=="1"

@@ -2,7 +2,7 @@
 from hashlib import sha256
 import unittest
 
-from ai_lead_funnel import phone_routes
+from ai_lead_funnel import flow_binding, phone_routes
 
 
 class Settings(dict):
@@ -14,6 +14,34 @@ class PhoneRoutes(unittest.TestCase):
     def setUp(self):
         self.route = dict(direction="Inbound", did="+12025550130", trunk="ST_example", pipeline="Sales")
         self.settings = Settings(pipelines="Sales\nOther", phone_routes=[self.route])
+
+    def test_inbound_mode_reuses_the_active_table_without_outbound_choice(self):
+        self.settings.update(pipelines="", delivery_mode="Inbound transfers only")
+        self.settings.phone_routes.append(dict(self.route, direction="Outbound", pipeline="Other"))
+        self.assertEqual(phone_routes.issues(self.settings), [])
+        self.assertEqual(phone_routes.pipelines(self.settings), {"Sales"})
+        self.assertEqual(phone_routes.inbound_pipeline(self.settings, self.route), "Sales")
+        self.assertEqual(phone_routes.outbound_choices(self.settings, "Other"), [])
+        self.assertIsNone(phone_routes.select(self.settings, "Outbound", self.route["did"],
+                                             self.route["trunk"], "Other"))
+        self.assertFalse(flow_binding.matches(Settings(delivery_mode="Calling Flow"), self.settings))
+
+    def test_single_number_requires_exact_trunk_direction_pipeline_and_destination(self):
+        self.settings.update(phone_routes=[], delivery_mode="Inbound transfers only", business_did=self.route["did"],
+                             care_trunk=self.route["trunk"], inbound_pipeline="Sales")
+        attempt = Settings(**self.route, sr_lead_pipeline="Sales")
+        event = dict(self.route, direction="inbound")
+        self.assertTrue(phone_routes.sales_matches(self.settings, attempt, event))
+        self.assertFalse(phone_routes.outbound_allowed(self.settings, attempt, event))
+        self.assertEqual(phone_routes.allowed_hashes(self.settings, {}), set())
+        for key in ("did", "trunk", "direction"):
+            self.assertFalse(phone_routes.sales_matches(self.settings, attempt, dict(event, **{key: "other"})))
+        self.assertIsNone(phone_routes.inbound_pipeline(self.settings, dict(event, trunk="other")))
+        attempt.direction = "Outbound"
+        self.assertFalse(phone_routes.sales_matches(self.settings, attempt, dict(event, direction="outbound")))
+        attempt.direction = "Inbound"
+        self.settings.inbound_pipeline = "Other"
+        self.assertFalse(phone_routes.sales_matches(self.settings, attempt, event))
 
     def test_sibling_dids_share_a_trunk_but_map_to_their_own_pipelines(self):
         self.settings.phone_routes.append(dict(self.route, did="+12025550131", pipeline="Other"))

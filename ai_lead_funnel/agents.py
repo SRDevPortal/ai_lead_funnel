@@ -58,8 +58,11 @@ def preflight(settings):
     from vobiz_system_call.api import settings as vsc
 
     errors = []
-    pools = {r.get("assignment_rule") or settings.assignment_rule for r in phone_routes.rows(settings)}
-    if not pools:
+    direct = phone_routes.inbound_only(settings)
+    routes = phone_routes.rows(settings)
+    pools = {r.get("assignment_rule") or settings.assignment_rule for r in routes
+             if not direct or r.get("direction") == phone_routes.INBOUND}
+    if not routes and (not direct or settings.inbound_pipeline):
         pools = {settings.assignment_rule}
     if any(not rule or not frappe.db.exists(RULE, rule) for rule in pools):
         errors.append("Select an assignment rule for each sales route or choose a default agent pool.")

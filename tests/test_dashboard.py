@@ -170,6 +170,15 @@ class DashboardTest(unittest.TestCase):
         self.frappe.get_single.return_value.care_enabled = 1
         self.assertEqual(self.app.snapshot()["care"], dict(enabled=True, playback=True, repeats=False))
 
+    def test_inbound_dashboard_does_not_promise_clinical_actions(self):
+        self.frappe.get_single.return_value.update(
+            delivery_mode="Inbound transfers only", browser_transfer_enabled=1, care_enabled=1,
+            care_playback_enabled=1, care_repeat_enabled=1,
+        )
+        data = self.app.snapshot()
+        self.assertTrue(data["inbound_only"])
+        self.assertEqual(data["care"], dict(enabled=True, playback=False, repeats=False))
+
     def test_manual_verification_rejects_stale_attempt_or_empty_proof(self):
         self.core.locked.return_value = Row(current_attempt="new")
         for attempt, proof in [("old", "proof-1"), ("new", "")]:

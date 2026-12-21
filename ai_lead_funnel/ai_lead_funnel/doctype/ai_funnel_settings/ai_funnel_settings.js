@@ -28,7 +28,10 @@ frappe.ui.form.on("AI Funnel Settings", {
             } else {
                 $("<p>").text(__("Local configuration checks passed.")).appendTo(body);
             }
-            $("<p>").text(__("This check only reads ERP settings. It does not contact Livkit or verify a live browser transfer.")).appendTo(body);
+            if (!frm.doc.enabled || frm.doc.paused || frm.doc.shadow_mode) {
+                $("<p>").text(__("Live transfers are off. Check Enabled, Emergency pause and Observe only before testing.")).appendTo(body);
+            }
+            $("<p>").text(__("This checks saved ERP settings only. A live test must confirm that the browser rings, the agent answers and both people can hear each other after the voice agent leaves.")).appendTo(body);
             frappe.msgprint({
                 title: __("Live calling readiness"),
                 message: body.html(),
@@ -36,4 +39,12 @@ frappe.ui.form.on("AI Funnel Settings", {
             });
         });
     },
+});
+
+// Frappe refreshes parent dependencies on form edits, but not on child row edits.
+frappe.ui.form.on("AI Funnel Route", {
+    phone_routes_add: frm => frm.layout.refresh_dependency(),
+    phone_routes_remove: frm => frm.layout.refresh_dependency(),
+    direction: frm => frm.layout.refresh_dependency(),
+    pipeline: frm => frm.layout.refresh_dependency(),
 });

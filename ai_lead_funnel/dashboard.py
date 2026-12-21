@@ -6,6 +6,8 @@ import json
 
 import frappe
 
+from . import phone_routes
+
 FUNNEL = "AI Lead Funnel"
 ATTEMPT = "AI Lead Attempt"
 SETTINGS = "AI Funnel Settings"
@@ -203,10 +205,13 @@ def snapshot(filters=None, group="all", page=0):
         ORDER BY f.modified DESC, f.name DESC LIMIT %(limit)s OFFSET %(offset)s
     """, params, as_dict=True)
     # No patient, task or encounter data enters the sales dashboard.
-    care = dict(enabled=bool(settings.care_enabled),
-                playback=bool(settings.care_enabled and settings.care_playback_enabled),
-                repeats=bool(settings.care_enabled and settings.care_repeat_enabled))
-    return {"care": care, "mode": "Disabled" if not settings.enabled else "Paused" if settings.paused else
+    direct = phone_routes.inbound_only(settings)
+    clinical = not direct and settings.care_enabled
+    care = dict(enabled=bool(settings.browser_transfer_enabled if direct else settings.care_enabled),
+                playback=bool(clinical and settings.care_playback_enabled),
+                repeats=bool(clinical and settings.care_repeat_enabled))
+    return {"care": care, "inbound_only": direct,
+            "mode": "Disabled" if not settings.enabled else "Paused" if settings.paused else
             "Shadow" if settings.shadow_mode else "Live", "at": now, "totals": totals, "calls": calls,
             "revenue": sales, "rows": rows[:PAGE_SIZE], "more": len(rows) > PAGE_SIZE}
 

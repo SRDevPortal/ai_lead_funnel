@@ -4,7 +4,7 @@ Network actions belong in the dispatcher after the claiming transaction commits.
 from datetime import timedelta
 import frappe
 from frappe.utils import now_datetime, get_datetime, cint
-from . import policy
+from . import phone_routes, policy
 from .care_identity import sales_allowed
 
 FUNNEL = "AI Lead Funnel"
@@ -20,11 +20,15 @@ def settings():
 
 def is_running():
     s = settings()
-    return bool(s.enabled and not s.paused)
+    return bool(s.enabled and not s.paused and not phone_routes.inbound_only(s))
 
 
 def live(s):
     return bool(s.enabled and not s.paused and not s.shadow_mode)
+
+
+def outbound_live(s):
+    return live(s) and not phone_routes.inbound_only(s)
 
 
 def locked(name):
@@ -61,7 +65,7 @@ def number_for(lead):
 
 def before_lead(doc, method=None):
     s=settings()
-    if (live(s) and doc.get("sr_lead_pipeline") in policy.entries(s.pipelines)
+    if (outbound_live(s) and doc.get("sr_lead_pipeline") in policy.entries(s.pipelines)
             and not doc.get("sr_source_patient") and not policy.terminal(doc)
             and policy.in_cohort(s,number_for(doc)) and sales_allowed(s,number_for(doc))):
         doc.alf_enabled=1
@@ -83,10 +87,10 @@ def post_insert(lead):
 
 def enroll(lead_name, source="WhatsApp", conversation=None):
     s=settings()
-    if not s.enabled or s.paused:
+    if not s.enabled or s.paused or (phone_routes.inbound_only(s) and source != "Phone"):
         return
     lead=frappe.get_doc("CRM Lead",lead_name,for_update=True)
-    if not s.shadow_mode and lead.get("sr_lead_pipeline") not in policy.entries(s.pipelines):
+    if not s.shadow_mode and lead.get("sr_lead_pipeline") not in phone_routes.pipelines(s):
         return
     if not s.shadow_mode and not policy.in_cohort(s,number_for(lead)):
         return
@@ -113,7 +117,8 @@ def enroll(lead_name, source="WhatsApp", conversation=None):
         qualification="Pending",state="Screening",level=1,attempt_count=0,shadow=s.shadow_mode,
         customer_key=policy.fingerprint(number),origin_campaign=lead.get("campaign"),
         sr_lead_pipeline=lead.get("sr_lead_pipeline"),language=lead.get("lead_lan"),
-        permission_to_call=s.wa_callback_permission if source=="WhatsApp" else s.inbound_callback_permission))
+        permission_to_call=0 if phone_routes.inbound_only(s) else (
+            s.wa_callback_permission if source=="WhatsApp" else s.inbound_callback_permission)))
     f.insert(ignore_permissions=True)
     sync(f)
     return f
@@ -195,7 +200,7 @@ def recheck(funnel_name):
             stop(f,sale,invoice)
         return False
     ok=available(f)
-    if ok and f.state in ("Waiting","Queued"):
+    if ok and f.state in ("Waiting","Queued") and not phone_routes.inbound_only(settings()):
         promised=frappe.db.get_value("CRM Lead",f.lead,"vobiz_next_follow_up")
         if promised and get_datetime(promised)>now_datetime() and get_datetime(promised)!=f.callback_at:
             put(f,callback_at=promised,next_attempt=policy.next_slot(now_datetime(),settings(),f.last_attempt,get_datetime(promised)))
@@ -270,7 +275,7 @@ def qualify(funnel_name,decision,reason="",evidence="",summary="",callback_at=No
         return stop(f,"Do Not Call" if decision=="opt_out" else "Junk")
     if f.state not in ("Screening","Hold","Queued","Waiting") or not available(f,lead):
         return
-    if decision=="unclear":
+    if decision=="unclear" or phone_routes.inbound_only(s):
         return
     promise=get_datetime(callback_at) if callback_at else f.callback_at
     due=policy.next_slot(now_datetime(),s,f.last_attempt,promise)
@@ -325,7 +330,8 @@ def complete(f,a,outcome,summary=None):
         if f.state not in FINAL and f.current_attempt==a.name:
             # No carrier attempt occurred. Only retry a confirmed pre-dial failure.
             failures=frappe.db.count(ATTEMPT,{"funnel":f.name,"status":"Technical","level":a.level})
-            state="Hold" if failures>settings().max_retries else "Queued"
+            s=settings()
+            state="Hold" if phone_routes.inbound_only(s) or failures>s.max_retries else "Queued"
             put(f,state=state,current_attempt=None,next_attempt=now+timedelta(minutes=5) if state=="Queued" else None)
             sync(f,outcome)
         return
@@ -339,6 +345,12 @@ def complete(f,a,outcome,summary=None):
     if f.state in FINAL:
         return
     s=settings()
+    if phone_routes.inbound_only(s):
+        # Keep the result and owner, but never create a follow-up from this call.
+        put(f,state="Hold",stop_reason=phone_routes.TRANSFERS,next_attempt=None,
+            callback_at=None,wa_due_at=None,summary=a.summary or f.summary)
+        sync(f,outcome)
+        return
     if f.attempt_count>=s.max_attempts:
         review(f)
         return

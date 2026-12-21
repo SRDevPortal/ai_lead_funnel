@@ -139,11 +139,16 @@ frappe.pages["ai-funnel-dashboard"].on_page_load = function (wrapper) {
             button(__("Needs attention"), () => select("attention", __("Needs attention"))),
             button(__("Paused leads"), () => select("paused", __("Paused leads")))));
         const care = element("div", "alf-row alf-panel");
-        care.append(element("strong", "", __("Patient care settings")),
-            element("span", "text-muted", data.care.enabled
-                ? __("Routing on · Dosage {0} · Repeat drafts {1}", [
-                    data.care.playback ? __("on") : __("off"), data.care.repeats ? __("on") : __("off")])
-                : __("Routing off")));
+        if (data.inbound_only) {
+            care.append(element("strong", "", __("Inbound transfers only")),
+                element("span", "text-muted", __("Outbound calls and clinical actions are off. Lead metrics exclude patient calls.")));
+        } else {
+            care.append(element("strong", "", __("Patient care settings")),
+                element("span", "text-muted", data.care.enabled
+                    ? __("Routing on · Dosage {0} · Repeat drafts {1}", [
+                        data.care.playback ? __("on") : __("off"), data.care.repeats ? __("on") : __("off")])
+                    : __("Routing off")));
+        }
         if (frappe.user.has_role("Physician") && frappe.session.user !== "Administrator") {
             care.append(button(__("Patient Care Review"), () => frappe.set_route("ai-care-review")));
         }

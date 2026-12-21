@@ -224,6 +224,118 @@ class CareTest(unittest.TestCase):
         args.update(extra)
         return self.event("confirm", **args)
 
+    def direct_site(self):
+        self.frappe.local.site = "example.test"
+        self.config.update(delivery_mode="Inbound transfers only", browser_transfer_enabled=1,
+                           inbound_pipeline=None, care_enabled=0, care_service_user=None, care_reviewer=None,
+                           care_company=None, care_hours=None, care_playback_enabled=0, care_repeat_enabled=0,
+                           pilot_only=1, pilot_numbers=self.route["number"], shadow_mode=0)
+        self.frappe.has_permission.side_effect = lambda dt, ptype, doc, user: (
+            dt == "Patient" and ptype == "read" and user == self.agent.user)
+        self.docs.pop(("Patient Encounter", "E"))
+        self.allowed = [policy.fingerprint("sip:agent@pbx.test")]
+
+    def direct_reserve(self):
+        return self.event("reserve", reason="person", refer_enabled=True, allowed_endpoint_hashes=self.allowed)
+
+    def test_transfer_readiness_needs_no_clinical_user_sales_pool_or_dial_authorization(self):
+        self.direct_site()
+        self.config.update(shared_secret="s" * 36, max_attempts=5, activated_at=self.now,
+                           has_value_changed=lambda field: False)
+        self.frappe.utils.get_system_timezone = Mock(side_effect=AssertionError("outbound schedule"))
+        spec = spec_from_file_location("ai_lead_funnel.install", Path(ai_lead_funnel.__file__).with_name("install.py"))
+        install = module_from_spec(spec)
+        spec.loader.exec_module(install)
+        with patch.object(install, "delivery_checks", side_effect=AssertionError("outbound check")), \
+                patch.object(install, "assignment_checks", side_effect=AssertionError("sales assignment")):
+            self.assertEqual(install.check(self.config), [])
+            install.validate_settings(self.config)
+            self.assertFalse(self.frappe.has_permission.called)
+            for field, value in (("care_trunk", None), ("company", ""), ("business_did", "invalid"),
+                                 ("shared_secret", ""), ("pilot_numbers", ""), ("browser_transfer_enabled", 0)):
+                with self.subTest(field=field), patch.dict(self.config, {field: value}):
+                    self.assertTrue(install.check(self.config))
+        self.assertFalse(self.frappe.get_roles.called)
+
+    def test_dedicated_site_uses_only_the_receiving_patient_agent(self):
+        self.direct_site()
+        self.begin()
+        # Inactive clinical settings from a previous mode cannot affect routing.
+        self.config.update(care_service_user=self.agent.user, care_reviewer="old", care_company="old")
+        session = self.docs["AI Care Session", self.care_id]
+        self.assertIsNone(session.reviewer)
+        self.assertIsNone(session.care_company)
+        self.assertEqual(self.event("reserve", reason="person", refer_enabled=True)["status"], "unavailable")
+        reserved = self.direct_reserve()
+        self.assertEqual(reserved["status"], "reserved")
+        self.assertEqual(reserved["pipeline"], self.patient.sr_medical_department)
+        args = dict(reservation_id=reserved["reservation_id"])
+        self.assertEqual(self.event("transferring", **args)["status"], "blocked")
+        self.assertEqual(self.event("transferring", confirmed=True, **args)["status"], "ok")
+        self.assertEqual(self.event("transferred", **args)["status"], "ok")
+        self.assertEqual(session.state, "Awaiting answer")
+        self.assertEqual(self.event("end", reason="transferred")["status"], "ok")
+        log = self.docs["Vobiz Call Log", self.agent.current_call_log]
+        context = json.loads(log.request_json)
+        context["browser_session_answered"] = True
+        log.update(request_json=json.dumps(context), call_status="browser-audio-connected",
+                   modified=self.now + timedelta(seconds=2))
+        self.now += timedelta(seconds=40)
+        self.care_transfer.sweep()
+        self.assertEqual(session.state, "Transferred")
+        self.assertTrue(self.frappe.has_permission.called)
+        self.assertEqual({c.args[0] for c in self.frappe.has_permission.call_args_list}, {"Patient"})
+        self.frappe.set_user.assert_not_called()
+        self.frappe.get_roles.assert_not_called()
+        self.assertFalse(self.get_all("CRM Lead"))
+        self.frappe.db.rollback.assert_not_called()
+
+    def test_site_transfer_never_grants_patient_tools_or_access_after_a_mode_change(self):
+        self.direct_site()
+        self.config.update(care_enabled=1, care_playback_enabled=1, care_repeat_enabled=1,
+                           care_company="ERP", care_service_user="svc", care_reviewer="reviewer")
+        self.begin()
+        self.frappe.has_permission.return_value = False
+        self.frappe.has_permission.side_effect = None
+        self.assertEqual(self.direct_reserve()["status"], "unavailable")
+        for action in ("prescription", "plan", "task", "shipping", "preview", "confirm"):
+            self.assertEqual(self.event(action), {"status": "blocked"})
+        self.assertFalse(self.get_all("Issue") or self.get_all("Patient Encounter"))
+        self.frappe.has_permission.return_value = True
+        self.config.delivery_mode = "Calling Flow"
+        self.assertEqual(self.event("route"), {"status": "blocked"})
+        self.assertEqual(self.event("prescription"), {"status": "blocked"})
+        self.frappe.db.rollback.assert_not_called()
+
+    def test_inbound_site_rejects_wrong_route_or_identity_and_respects_pause(self):
+        self.direct_site()
+        with self.assertRaises(PermissionError):
+            self.event("route", company="wrong")
+        for change in (dict(trunk="other"), dict(did="+15550101234"), dict(number="+15550101113")):
+            self.assertEqual(self.event("route", **change), {"status": "blocked"})
+        for field in ("paused", "shadow_mode"):
+            self.config[field] = 1
+            self.assertEqual(self.event("route"), {"status": "blocked"})
+            self.config[field] = 0
+        self.config.pilot_only = 0
+        self.assertEqual(self.event("route", number="+15550101113"), {"status": "blocked"})
+        self.config.inbound_pipeline = "Sales"
+        self.assertEqual(self.event("route", number="+15550101113")["audience"], "new_enquiry")
+        self.add("Patient", "shared", vobiz_mobile_last10=self.route["number"][-10:])
+        self.assertEqual(self.event("route"), {"status": "blocked"})
+        self.assertFalse(self.get_all("AI Care Session"))
+        self.frappe.db.rollback.assert_not_called()
+
+    def test_direct_site_rechecks_the_selected_agent_at_consent(self):
+        self.direct_site()
+        self.begin()
+        reservation = self.direct_reserve()
+        self.frappe.has_permission.side_effect = lambda *a, **kw: False
+        result = self.event("transferring", reservation_id=reservation["reservation_id"], confirmed=True)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertFalse(self.agent.current_call_log)
+        self.frappe.db.rollback.assert_not_called()
+
     def test_only_unmatched_number_routes_to_sales(self):
         self.assertEqual(self.event("route", number="+15550102222"),
                          {"status": "ok", "audience": "new_enquiry"})

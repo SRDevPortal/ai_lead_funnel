@@ -81,7 +81,7 @@ def breaker(s,result,wait=0):
 
 
 def eligible(f,s,now):
-    if (not core.live(s) or f.shadow or f.paused or not f.permission_to_call
+    if (not core.outbound_live(s) or f.shadow or f.paused or not f.permission_to_call
             or f.state not in ("Waiting","Queued") or not f.next_attempt or f.next_attempt>now
             or f.attempt_count>=s.max_attempts or not core.available(f)):
         return False
@@ -104,6 +104,8 @@ def eligible(f,s,now):
 
 
 def claim(s,now):
+    if not core.outbound_live(s):
+        return
     active=frappe.db.count(core.ATTEMPT,{"status":["in",BUSY]})
     late=frappe.get_all(core.ATTEMPT,filters={"status":"Retry","next_retry":["<=",now]},
                         fields=["name","funnel"],limit=1,order_by="next_retry")
@@ -137,7 +139,7 @@ def claim(s,now):
 
 def tick():
     s=core.settings()
-    if not core.live(s) or paused():
+    if not core.outbound_live(s) or paused():
         return
     lock=frappe.cache.lock(frappe.cache.make_key("alf-dispatch"),timeout=30,blocking_timeout=0)
     if not lock.acquire(blocking=False):
@@ -178,7 +180,7 @@ def deliver(attempt):
     if a.status!="Claimed":
         return
     s=core.settings()
-    if not (core.live(s) and not paused() and core.available(f) and f.current_attempt==attempt and f.state=="Dispatching"):
+    if not (core.outbound_live(s) and not paused() and core.available(f) and f.current_attempt==attempt and f.state=="Dispatching"):
         return no_send(f,a,"Dispatch no longer eligible")
     if not flow_binding.matches(a, s):
         return no_send(f, a, "Calling route changed before delivery")
@@ -236,7 +238,7 @@ def deliver(attempt):
     if result in ("accepted","queued") and (a.get("flow_execution_id") or a.call_id or data.get("call_id")):
         core.put(a,status="Queued",call_id=a.call_id or data.get("call_id") or None,request_body=None,
                  voice_revision=str(data.get("voice_revision") or a.voice_revision or "")[:140])
-        if f.state in core.FINAL or f.paused or not core.live(core.settings()):
+        if f.state in core.FINAL or f.paused or not core.outbound_live(core.settings()):
             core.audit("Cancel","Pending",f.name,a.name,due_at=now_datetime())
     elif result=="retry" and a.attempts_sent<=s.max_retries:
         delay=retry_seconds(header,a.attempts_sent)
@@ -316,6 +318,9 @@ def repair():
         if row.status!=a.status:
             continue
         if a.status=="Claimed":
+            if not core.outbound_live(s):
+                no_send(f,a,"Dispatch no longer eligible")
+                continue
             frappe.enqueue("ai_lead_funnel.dispatch.deliver",attempt=a.name,job_id="alf-send-"+a.name,
                            enqueue_after_commit=True,deduplicate=True)
         elif a.status=="Preparing":

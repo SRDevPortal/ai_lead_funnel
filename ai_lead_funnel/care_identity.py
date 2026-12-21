@@ -1,7 +1,7 @@
 """Classify an authenticated caller without disclosing records to sales."""
 import frappe
 
-from . import policy
+from . import phone_routes, policy
 
 INDEXES = {"vobiz_mobile_last10", "vobiz_phone_last10", "vobiz_whatsapp_last10", "vobiz_normalized_phone"}
 
@@ -64,7 +64,10 @@ def same_company(patient, company):
 def resolve(number, settings):
     audience, patient = match(number)
     if patient:
-        if not permitted(patient, settings.care_service_user) or not same_company(patient, settings.care_company):
+        # On a dedicated site, routing uses the signed workspace and matched
+        # department. Only the full care workflow accesses an encounter.
+        if not phone_routes.inbound_only(settings) and (
+                not permitted(patient, settings.care_service_user) or not same_company(patient, settings.care_company)):
             return "neutral", None
         # Only route using a valid link on the verified record. A stale or
         # unconfigured department must not downgrade a patient to a sales lead.
@@ -84,7 +87,7 @@ def sales_allowed(settings, number):
         if not frappe.db.exists("DocType", "Patient"):
             # A CRM-only site can still run sales. A site expecting a care
             # database must stop if that database is missing.
-            return not getattr(settings, "care_enabled", 0)
+            return not (phone_routes.inbound_only(settings) or getattr(settings, "care_enabled", 0))
         return match(number)[0] == "new_enquiry"
     except Exception:
         # A lookup failure is never a green light for an outbound call.

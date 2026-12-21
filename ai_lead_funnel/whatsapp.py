@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import frappe
 
-from . import core
+from . import core, phone_routes
 from .policy import entries
 
 
@@ -101,6 +101,9 @@ def after_message(doc, method=None):
     settings = core.settings()
     if not settings.enabled or not entries(settings.wa_channels):
         return
+    # Withdrawal remains available to existing leads even when all new intake is by phone.
+    if phone_routes.inbound_only(settings) and not _explicit_stop(doc.body):
+        return
     account = frappe.db.get_value(CHAT, doc.conversation, "channel_account")
     if not _account_allowed(account, settings):
         return
@@ -126,7 +129,7 @@ def sweep():
     for event in events:
         frappe.enqueue("ai_lead_funnel.whatsapp.screen_event", name=event.name, queue="default",
                        job_id="screen-" + event.name, deduplicate=True, timeout=150)
-    if s.paused or s.shadow_mode:
+    if s.paused or s.shadow_mode or phone_routes.inbound_only(s):
         return
     due = frappe.get_all(FUNNEL, filters={
         "state": "Screening", "wa_due_at": ["<=", now], "source": "WhatsApp",
@@ -367,13 +370,13 @@ def _screen(conversation, message):
             or inbound.sender_type != "Customer"):
         return None
     explicit_stop = _explicit_stop(inbound.body)
-    if not explicit_stop and _latest(conversation) != message:
+    if not explicit_stop and (phone_routes.inbound_only(settings) or _latest(conversation) != message):
         return None
     lead = get_conversation_crm_lead(chat)
     if not lead:
         raise LookupError("Awaiting CRM link")
     existing = frappe.db.get_value(FUNNEL, {"lead": lead}, "name")
-    if not existing and (settings.paused or chat.status != "Open"):
+    if not existing and (phone_routes.inbound_only(settings) or settings.paused or chat.status != "Open"):
         return None
     assert_ai_doctype_permission("CRM Lead", "write")
     if existing:
@@ -431,7 +434,7 @@ def _apply_decision(name, conversation, inbound, decision, consent):
         return None
     assert_ai_doctype_permission("CRM Lead", "write")
     if decision.kind != "opt_out":
-        if (settings.paused or funnel.paused or funnel.state in _DONE
+        if (phone_routes.inbound_only(settings) or settings.paused or funnel.paused or funnel.state in _DONE
                 or bool(funnel.shadow) != bool(settings.shadow_mode) or funnel.source != "WhatsApp"
                 or str(funnel.conversation) != conversation or _latest(conversation) != message):
             return None
@@ -516,7 +519,8 @@ def _batch_lock(conversation):
 def _thread_ready(funnel, chat, settings):
     from wa_chat_hub.prompts import get_conversation_crm_lead
 
-    if (not chat or not _lead_thread(chat) or not _account_allowed(chat.channel_account, settings)
+    if (phone_routes.inbound_only(settings) or not chat or not _lead_thread(chat)
+            or not _account_allowed(chat.channel_account, settings)
             or get_conversation_crm_lead(chat) != funnel.lead
             or funnel.wa_notice_state in {"Sending", "Unknown", "Failed"}):
         return False
@@ -688,7 +692,8 @@ def _resume_locked(name, conversation, claim, pending_since, *, failed=False):
             or f.state != ("Dispatching" if failed else "Waiting")
             or f.wa_notice_state != ("Failed" if failed else "Accepted")
             or f.conversation != conversation or f.source != "WhatsApp" or f.paused or f.shadow
-            or not s.enabled or s.paused or s.shadow_mode or not _account_allowed(chat.channel_account, s)
+            or not s.enabled or s.paused or s.shadow_mode or phone_routes.inbound_only(s)
+            or not _account_allowed(chat.channel_account, s)
             or chat.status != "Pending" or not _lead_thread(chat) or get_conversation_crm_lead(chat) != f.lead):
         return
     safe_ai_set_value(CHAT, chat.name, "status", "Open", update_modified=False)

@@ -4,18 +4,20 @@
  "name": "AI Funnel Settings",
  "engine": "InnoDB",
  "creation": "2026-12-16 10:00:00.000000",
- "modified": "2026-12-18 19:52:48.524164",
+ "modified": "2026-12-21 07:06:23.163795",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "actions": [],
  "links": [],
  "states": [],
  "field_order": [
+  "delivery_mode",
   "enabled",
   "paused",
   "shadow_mode",
   "activated_at",
   "company",
+  "shared_secret",
   "pilot_only",
   "pilot_numbers",
   "wa_section",
@@ -25,15 +27,19 @@
   "inbound_callback_permission",
   "wa_notice",
   "silence_seconds",
+  "phone_section",
   "business_did",
+  "care_trunk",
   "inbound_pipeline",
+  "phone_routes",
+  "sales_section",
   "inbound_platform",
   "inbound_user",
-  "phone_routes",
+  "assignment_rule",
+  "prefer_previous",
   "care_section",
   "care_enabled",
   "care_company",
-  "care_trunk",
   "care_service_user",
   "care_reviewer",
   "care_hours",
@@ -46,18 +52,14 @@
   "review_user",
   "transfer_section",
   "browser_transfer_enabled",
-  "assignment_rule",
-  "prefer_previous",
   "reservation_seconds",
   "ring_seconds",
   "service_section",
-  "delivery_mode",
   "calling_flow_url",
   "calling_flow_token",
   "preflight_key",
   "flow_guard_confirmed",
   "dgx_url",
-  "shared_secret",
   "max_concurrent",
   "calls_per_second",
   "max_retries",
@@ -68,6 +70,14 @@
   "live_tested"
  ],
  "fields": [
+  {
+   "fieldname": "delivery_mode",
+   "label": "Calling mode",
+   "fieldtype": "Select",
+   "options": "Calling Flow\nInbound transfers only\nLegacy coordinator",
+   "default": "Calling Flow",
+   "description": "Choose Inbound transfers only for a site dedicated to one company. Calls go to available browser agents. WhatsApp, outbound dialing and clinical actions stay off in this mode."
+  },
   {
    "fieldname": "enabled",
    "label": "Enabled",
@@ -94,9 +104,15 @@
   },
   {
    "fieldname": "company",
-   "label": "Livkit company key",
+   "label": "Livkit workspace key",
    "fieldtype": "Data",
-   "description": "Use the company key shown in the Calling Flow webhook URL."
+   "description": "Use the company key from the Livkit workflow that sends signed call events to this site."
+  },
+  {
+   "fieldname": "shared_secret",
+   "label": "Signed event secret",
+   "fieldtype": "Password",
+   "description": "Shared only with the trusted service that signs call events. Use at least 32 characters."
   },
   {
    "fieldname": "pilot_only",
@@ -114,8 +130,9 @@
   },
   {
    "fieldname": "wa_section",
-   "label": "Enrolled channels and calling permission",
-   "fieldtype": "Section Break"
+   "label": "WhatsApp and callback permissions",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only'"
   },
   {
    "fieldname": "wa_channels",
@@ -152,17 +169,44 @@
    "default": "60"
   },
   {
+   "fieldname": "phone_section",
+   "label": "Phone routing",
+   "fieldtype": "Section Break"
+  },
+  {
    "fieldname": "business_did",
    "label": "Single business DID (E.164)",
    "description": "Leave blank when using Approved phone routes.",
-   "fieldtype": "Data"
+   "fieldtype": "Data",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only' || !(doc.phone_routes && doc.phone_routes.length)"
+  },
+  {
+   "fieldname": "care_trunk",
+   "label": "Approved inbound SIP trunk",
+   "fieldtype": "Data",
+   "depends_on": "eval:doc.delivery_mode=='Inbound transfers only' ? !(doc.phone_routes && doc.phone_routes.length) : doc.care_enabled",
+   "description": "Enter the exact LiveKit trunk ID for this number. If using the routes table, enter it there instead."
   },
   {
    "fieldname": "inbound_pipeline",
    "label": "Single inbound CRM pipeline",
-   "description": "Leave blank when using Approved phone routes.",
+   "description": "In inbound-only mode, leave this blank for patient transfers only. Select a pipeline to handle new leads too.",
    "fieldtype": "Link",
-   "options": "SR Lead Pipeline"
+   "options": "SR Lead Pipeline",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only' || !(doc.phone_routes && doc.phone_routes.length)"
+  },
+  {
+   "fieldname": "phone_routes",
+   "label": "Approved phone routes",
+   "fieldtype": "Table",
+   "options": "AI Funnel Route",
+   "description": "For multiple numbers, enter all routes here, including the first number. These rows replace the single-number settings. Outbound rows are inactive in inbound-only mode."
+  },
+  {
+   "fieldname": "sales_section",
+   "label": "New lead routing",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only' || (!(doc.phone_routes && doc.phone_routes.length) ? doc.inbound_pipeline : doc.phone_routes.some(row => row.direction=='Inbound' && row.pipeline))"
   },
   {
    "fieldname": "inbound_platform",
@@ -178,16 +222,23 @@
    "description": "Use an enabled service account allowed to create CRM leads with mobile, pipeline and platform fields."
   },
   {
-   "fieldname": "phone_routes",
-   "label": "Approved phone routes",
-   "fieldtype": "Table",
-   "options": "AI Funnel Route",
-   "description": "For multiple numbers add one row per route, including your original number. Use the exact LiveKit trunk ID. Inbound rows also serve patient care when enabled. A blank sales pool uses the default."
+   "fieldname": "assignment_rule",
+   "label": "Eligible agent pool",
+   "fieldtype": "Link",
+   "options": "New Assignement System Rule",
+   "description": "Only agents mapped in Vobiz to the lead's exact pipeline can receive a sales transfer. Blank mappings are excluded."
+  },
+  {
+   "fieldname": "prefer_previous",
+   "label": "Prefer previous agent",
+   "fieldtype": "Check",
+   "default": "1"
   },
   {
    "fieldname": "care_section",
    "label": "Existing patient calls",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only'"
   },
   {
    "fieldname": "care_enabled",
@@ -203,13 +254,6 @@
    "options": "Company",
    "depends_on": "eval:doc.care_enabled",
    "description": "Link patient care to the ERP company that owns this Livkit workspace."
-  },
-  {
-   "fieldname": "care_trunk",
-   "label": "Approved inbound SIP trunk",
-   "fieldtype": "Data",
-   "depends_on": "eval:doc.care_enabled",
-   "description": "For single-DID sites only. With Approved phone routes, patient care uses each listed inbound DID and trunk."
   },
   {
    "fieldname": "care_service_user",
@@ -253,7 +297,8 @@
   {
    "fieldname": "timing_section",
    "label": "Follow-up schedule (Asia/Kolkata)",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only'"
   },
   {
    "fieldname": "window_start",
@@ -288,22 +333,9 @@
   {
    "fieldname": "browser_transfer_enabled",
    "label": "Allow direct browser transfers",
-   "description": "Let Livkit reserve an available browser agent for the matching department. Lead ownership changes only after a confirmed human answer.",
+   "description": "Match existing patients by medical department and new leads by pipeline. Lead ownership changes only after the agent answers.",
    "fieldtype": "Check",
    "default": "0"
-  },
-  {
-   "fieldname": "assignment_rule",
-   "label": "Eligible agent pool",
-   "fieldtype": "Link",
-   "options": "New Assignement System Rule",
-   "description": "Only agents mapped in Vobiz to the lead's exact pipeline can receive a sales transfer. Blank mappings are excluded."
-  },
-  {
-   "fieldname": "prefer_previous",
-   "label": "Prefer previous agent",
-   "fieldtype": "Check",
-   "default": "1"
   },
   {
    "fieldname": "reservation_seconds",
@@ -319,16 +351,9 @@
   },
   {
    "fieldname": "service_section",
-   "label": "Livkit connection and call protection",
-   "fieldtype": "Section Break"
-  },
-  {
-   "fieldname": "delivery_mode",
-   "label": "Outbound delivery",
-   "fieldtype": "Select",
-   "options": "Calling Flow\nLegacy coordinator",
-   "default": "Calling Flow",
-   "description": "Use one route per attempt. A failed request never switches to the other route."
+   "label": "Outbound delivery and call protection",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.delivery_mode!='Inbound transfers only'"
   },
   {
    "fieldname": "calling_flow_url",
@@ -364,12 +389,6 @@
    "label": "Legacy coordinator HTTPS origin",
    "fieldtype": "Data",
    "depends_on": "eval:doc.delivery_mode=='Legacy coordinator'"
-  },
-  {
-   "fieldname": "shared_secret",
-   "label": "Signed event secret",
-   "fieldtype": "Password",
-   "description": "Shared only with the trusted service that signs call events. Use at least 32 characters."
   },
   {
    "fieldname": "max_concurrent",

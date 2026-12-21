@@ -11,16 +11,17 @@ def serve(site):
         try:
             frappe.init(site=site, sites_path=".")
             frappe.connect()
-            from . import core, dispatch
+            from . import core, dispatch, phone_routes
             s = core.settings()
+            run_queue = s.enabled and not phone_routes.inbound_only(s)
             if now >= repair_at:
                 dispatch.repair()
                 repair_at = now + 60
-            elif s.enabled:
+            elif run_queue:
                 dispatch.pump()
             frappe.db.commit()
             # No remote health polling. Only live work needs sub-minute timing.
-            delay = 1 if s.enabled and not s.paused else 15
+            delay = 1 if run_queue and not s.paused else 15
         except Exception as error:
             # Never include customer data or credentials in service logs.
             print("Funnel timer error", type(error).__name__, flush=True)
